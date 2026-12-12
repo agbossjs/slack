@@ -6,6 +6,7 @@ type Listener = (event: { readonly data: unknown }) => void;
 export class FakeSocket implements SlackWebSocket {
   readonly sent: Record<string, unknown>[] = [];
   closed = false;
+  closeCalls = 0;
   readonly #listeners = new Map<string, Listener[]>();
 
   constructor(readonly url: string) {}
@@ -15,6 +16,7 @@ export class FakeSocket implements SlackWebSocket {
   }
 
   close(): void {
+    this.closeCalls += 1;
     this.closed = true;
   }
 
@@ -25,6 +27,16 @@ export class FakeSocket implements SlackWebSocket {
   /** Slack says something. */
   receive(message: Record<string, unknown>): void {
     this.#emit("message", { data: JSON.stringify(message) });
+  }
+
+  /** Something that is not a JSON text frame. */
+  receiveRaw(data: unknown): void {
+    this.#emit("message", { data });
+  }
+
+  /** The connection fails. */
+  fail(): void {
+    this.#emit("error", { data: undefined });
   }
 
   hello(): void {

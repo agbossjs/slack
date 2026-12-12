@@ -32,6 +32,8 @@ export class FakeSlack {
     string,
     { status: number; headers?: Record<string, string>; body?: unknown }[]
   >();
+  /** A method's calls wait for this promise: a slow Slack. */
+  readonly gates = new Map<string, Promise<void>>();
   socketUrl = "wss://wss-primary.slack.test/link/?ticket=one";
 
   readonly fetch: typeof fetch = (input, init) => {
@@ -44,8 +46,11 @@ export class FakeSlack {
     >;
     this.calls.push({ method, body, authorization: headers.get("authorization") ?? "" });
     const scripted = this.scripted.get(method)?.shift();
-    if (scripted !== undefined) return Promise.resolve(scriptedResponse(scripted));
-    return Promise.resolve(Response.json(this.#answer(method, body)));
+    const answer = (): Response =>
+      scripted === undefined
+        ? Response.json(this.#answer(method, body))
+        : scriptedResponse(scripted);
+    return (this.gates.get(method) ?? Promise.resolve()).then(answer);
   };
 
   api(clock: SlackClock): SlackApiClient {

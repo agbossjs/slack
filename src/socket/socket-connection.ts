@@ -1,4 +1,5 @@
 import { asObject, parseObject, textOf, type JsonObject } from "../support/json.js";
+import { SocketClosedError } from "./socket-closed-error.js";
 import type { SlackWebSocket } from "./slack-websocket.js";
 
 /** One Socket Mode message that wants an answer: acknowledge it, then act on its payload. */
@@ -11,7 +12,7 @@ export interface Envelope {
 export interface ConnectionHandlers {
   onEnvelope(connection: SocketConnection, envelope: Envelope): void;
   /** Slack says it is about to close this socket (`refresh_requested`, `warning`, …). */
-  onDisconnect(connection: SocketConnection, reason: string): void;
+  onDisconnect(connection: SocketConnection, reason: string | undefined): void;
   onClosed(connection: SocketConnection): void;
 }
 
@@ -33,7 +34,7 @@ export class SocketConnection {
     this.ready = new Promise<void>((resolve, reject) => {
       this.#failReady = reject;
       socket.addEventListener("message", (event) => {
-        const message = typeof event.data === "string" ? parseObject(event.data) : undefined;
+        const message = parseObject(typeof event.data === "string" ? event.data : null);
         if (message === undefined) return;
         if (message.type === "hello") resolve();
         else this.#route(message, handlers);
@@ -45,12 +46,8 @@ export class SocketConnection {
         this.#markClosed();
       });
     });
-    // a socket that never says hello is reported by `ready`'s consumer; this keeps it from being unhandled
+    // a socket closed before hello that nobody awaits must not become an unhandled rejection
     this.ready.catch(() => undefined);
-  }
-
-  get isClosed(): boolean {
-    return this.#closed;
   }
 
   /** Tells Slack the envelope is received: its answer must not wait for the work. */
@@ -68,13 +65,13 @@ export class SocketConnection {
   #markClosed(): void {
     if (this.#closed) return;
     this.#closed = true;
-    this.#failReady(new Error("the socket closed before hello"));
+    this.#failReady(new SocketClosedError());
     this.#handlers.onClosed(this);
   }
 
   #route(message: JsonObject, handlers: ConnectionHandlers): void {
     if (message.type === "disconnect") {
-      handlers.onDisconnect(this, textOf(message.reason) ?? "unknown");
+      handlers.onDisconnect(this, textOf(message.reason));
       return;
     }
     const id = textOf(message.envelope_id);

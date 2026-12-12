@@ -4,6 +4,9 @@ import type { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
 import { inboundOf } from "../dispatch/slack-inbound.js";
 import type { SlackClock } from "../support/clock.js";
 import type { SlackLogger } from "../support/logger.js";
+import { errorName } from "../support/logger.js";
+import { SocketHelloTimeoutError } from "./socket-hello-timeout-error.js";
+import { SocketStoppingError } from "./socket-stopping-error.js";
 import { SocketConnection, type ConnectionHandlers, type Envelope } from "./socket-connection.js";
 import type { WebSocketFactory } from "./slack-websocket.js";
 
@@ -54,12 +57,13 @@ export class SocketSupervisor implements ConnectionHandlers {
       void this.#deps.dispatcher.dispatch(inboundOf(envelope.payload));
   }
 
-  onDisconnect(connection: SocketConnection, reason: string): void {
-    if (reason !== "refresh_requested" || connection !== this.#current) return;
+  onDisconnect(connection: SocketConnection, reason: string | undefined): void {
+    if (reason !== "refresh_requested" || connection !== this.#current || this.#replacing) return;
     this.#spawn(this.#replace(connection));
   }
 
   onClosed(connection: SocketConnection): void {
+    // Stryker disable next-line CallExpression: only bounds the set `stop()` closes; closing a closed socket does nothing
     this.#sockets.delete(connection);
     if (connection !== this.#current) return;
     this.#current = undefined;
@@ -77,8 +81,11 @@ export class SocketSupervisor implements ConnectionHandlers {
       try {
         this.#current = await this.#connect();
         return;
-      } catch {
-        this.#deps.logger.warn("slack.socket-connect-failed", { attempt: failures + 1 });
+      } catch (error) {
+        this.#deps.logger.warn("slack.socket-connect-failed", {
+          attempt: failures + 1,
+          reason: errorName(error),
+        });
         const pause = seconds(Math.min(2 ** failures, MAX_BACKOFF_SECONDS));
         await this.#deps.clock.sleep(pause, this.#stopping.signal);
       }
@@ -97,20 +104,18 @@ export class SocketSupervisor implements ConnectionHandlers {
     } finally {
       this.#replacing = false;
     }
-    if (this.#current === undefined || this.#current.isClosed) this.#current = undefined;
     if (this.#current === undefined) await this.#establish();
   }
 
   async #connect(): Promise<SocketConnection> {
     const url = await this.#deps.api.openSocketUrl();
+    if (this.#stopping.signal.aborted) throw new SocketStoppingError();
     const connection = new SocketConnection(this.#deps.sockets(url), this);
     this.#sockets.add(connection);
-    if (this.#stopping.signal.aborted) connection.close();
     try {
       await this.#untilHello(connection);
     } catch (error) {
       connection.close();
-      this.#sockets.delete(connection);
       throw error;
     }
     return connection;
@@ -118,8 +123,9 @@ export class SocketSupervisor implements ConnectionHandlers {
 
   async #untilHello(connection: SocketConnection): Promise<void> {
     const timer = new AbortController();
+    // once the race is over `late` is settled whatever it does: aborting the timer resolves it, unobserved
     const late = this.#deps.clock.sleep(HELLO_TIMEOUT, timer.signal).then(() => {
-      if (!timer.signal.aborted) throw new Error("no hello from Slack in time");
+      throw new SocketHelloTimeoutError();
     });
     try {
       await Promise.race([connection.ready, late]);
