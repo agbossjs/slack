@@ -114,3 +114,213 @@ describe("SlackApiClient", () => {
     expect(slack.callsTo("chat.postMessage")).toHaveLength(4);
   });
 });
+
+const stubClock = (delays: number[]) => ({
+  now: () => new Date("2026-01-05T09:00:00.000Z"),
+  sleep: (delay: number) => {
+    delays.push(delay);
+    return Promise.resolve();
+  },
+});
+
+describe("SlackApiClient requests", () => {
+  it("posts JSON with the channel, text and blocks, and adds thread_ts only for a reply", async () => {
+    const slack = new FakeSlack();
+    const api = slack.api(clock());
+    await api.postMessage({ channel: "C1", text: "t", blocks: [{ type: "divider" }] });
+    await api.postMessage({ channel: "C1", text: "t", blocks: [], threadTs: "1.5" });
+    expect(slack.calls[0]?.body).toStrictEqual({
+      channel: "C1",
+      text: "t",
+      blocks: [{ type: "divider" }],
+    });
+    expect(slack.calls[1]?.body).toStrictEqual({
+      channel: "C1",
+      text: "t",
+      blocks: [],
+      thread_ts: "1.5",
+    });
+  });
+
+  it("calls POST <base>/<method> with a JSON content type, on slack.com by default", async () => {
+    const seen: { url: string; init: RequestInit | undefined }[] = [];
+    const spyFetch: typeof fetch = (input, init) => {
+      seen.push({ url: typeof input === "string" ? input : "", init });
+      return Promise.resolve(Response.json({ ok: true, channel: "C1", ts: "1.2" }));
+    };
+    await new SlackApiClient({ botToken: "t", clock: clock(), fetch: spyFetch }).postMessage(
+      message,
+    );
+    await new SlackApiClient({
+      botToken: "t",
+      clock: clock(),
+      fetch: spyFetch,
+      baseUrl: "https://proxy.test/slack",
+    }).postMessage(message);
+    expect(seen.map((one) => one.url)).toStrictEqual([
+      "https://slack.com/api/chat.postMessage",
+      "https://proxy.test/slack/chat.postMessage",
+    ]);
+    expect(seen[0]?.init?.method).toBe("POST");
+    expect(new Headers(seen[0]?.init?.headers).get("content-type")).toBe(
+      "application/json; charset=utf-8",
+    );
+  });
+
+  it("updates a message with its channel and ts", async () => {
+    const slack = new FakeSlack();
+    await slack.api(clock()).updateMessage({ channel: "C1", ts: "1.2" }, { text: "x", blocks: [] });
+    expect(slack.calls[0]).toMatchObject({
+      method: "chat.update",
+      body: { channel: "C1", ts: "1.2", text: "x", blocks: [] },
+      authorization: `Bearer ${BOT_TOKEN}`,
+    });
+  });
+});
+
+describe("SlackApiClient answers", () => {
+  const post = (slack: FakeSlack) => slack.api(clock()).postMessage(message);
+
+  it.each([
+    ["no ts", { ok: true, channel: "C1" }],
+    ["no channel", { ok: true, ts: "1.2" }],
+    ["neither", { ok: true }],
+  ])("an answer to a post with %s is invalid_response", async (_name, body) => {
+    const slack = new FakeSlack();
+    slack.scripted.set("chat.postMessage", [{ status: 200, body }]);
+    await expect(post(slack)).rejects.toMatchObject({
+      method: "chat.postMessage",
+      code: "invalid_response",
+    });
+  });
+
+  it("an answer that is not a JSON object is invalid_response", async () => {
+    for (const body of ["not json", "[1]", "null"]) {
+      const slack = new FakeSlack();
+      slack.scripted.set("chat.postMessage", [{ status: 200, body: undefined }]);
+      const spyFetch: typeof fetch = () => Promise.resolve(new Response(body, { status: 200 }));
+      const api = new SlackApiClient({ botToken: "t", clock: clock(), fetch: spyFetch });
+      await expect(api.postMessage(message)).rejects.toMatchObject({ code: "invalid_response" });
+    }
+  });
+
+  it("ok:false with no error is unknown_error, with one it is Slack's code", async () => {
+    const slack = new FakeSlack();
+    slack.scripted.set("chat.postMessage", [{ status: 200, body: { ok: false } }]);
+    await expect(post(slack)).rejects.toMatchObject({ code: "unknown_error" });
+    slack.scripted.set("chat.postMessage", [
+      { status: 200, body: { ok: false, error: "is_archived" } },
+    ]);
+    await expect(post(slack)).rejects.toMatchObject({ code: "is_archived" });
+    slack.scripted.set("chat.postMessage", [
+      { status: 200, body: { ok: "true", channel: "C", ts: "1" } },
+    ]);
+    await expect(post(slack)).rejects.toMatchObject({ code: "unknown_error" });
+  });
+
+  it("a Socket Mode URL answer without a url, or without wss://, is invalid_response", async () => {
+    const slack = new FakeSlack();
+    slack.scripted.set("apps.connections.open", [{ status: 200, body: { ok: true } }]);
+    await expect(slack.api(clock()).openSocketUrl()).rejects.toMatchObject({
+      method: "apps.connections.open",
+      code: "invalid_response",
+    });
+    slack.scripted.set("apps.connections.open", [
+      { status: 200, body: { ok: true, url: "https://x" } },
+    ]);
+    await expect(slack.api(clock()).openSocketUrl()).rejects.toMatchObject({
+      code: "invalid_response",
+    });
+    slack.scripted.set("apps.connections.open", [
+      { status: 200, body: { ok: true, url: "wss://x" } },
+    ]);
+    expect(await slack.api(clock()).openSocketUrl()).toBe("wss://x");
+  });
+
+  it("a missing app token names the method", async () => {
+    const api = new SlackApiClient({ botToken: "t", clock: clock(), fetch: new FakeSlack().fetch });
+    await expect(api.openSocketUrl()).rejects.toMatchObject({
+      method: "apps.connections.open",
+      code: "no_app_token",
+    });
+  });
+});
+
+describe("SlackApiClient rate limits", () => {
+  async function waits(header: string | undefined, retries?: number): Promise<number[]> {
+    const delays: number[] = [];
+    let calls = 0;
+    const limited: typeof fetch = () => {
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response("{}", {
+              status: 429,
+              headers: header === undefined ? {} : { "retry-after": header },
+            })
+          : Response.json({ ok: true, channel: "C1", ts: "1.2" }),
+      );
+    };
+    const api = new SlackApiClient({
+      botToken: "t",
+      clock: stubClock(delays),
+      fetch: limited,
+      ...(retries === undefined ? {} : { maxRateLimitRetries: retries }),
+    });
+    await api.postMessage(message);
+    return delays;
+  }
+
+  it.each([
+    ["2", 2000],
+    ["60", 60_000],
+    ["61", 60_000],
+    ["86400", 60_000],
+    ["0.5", 500],
+    ["0", 1000],
+    ["-3", 1000],
+    ["abc", 1000],
+    ["Infinity", 1000],
+    [undefined, 1000],
+  ])("Retry-After %j waits %d ms", async (header, expected) => {
+    expect(await waits(header)).toStrictEqual([expected]);
+  });
+
+  it("retries at most maxRateLimitRetries times (default 3) and then raises http_429", async () => {
+    for (const [retries, calls] of [
+      [undefined, 4],
+      [0, 1],
+      [1, 2],
+    ] as const) {
+      let count = 0;
+      const always: typeof fetch = () => {
+        count += 1;
+        return Promise.resolve(
+          new Response("{}", { status: 429, headers: { "retry-after": "1" } }),
+        );
+      };
+      const delays: number[] = [];
+      const api = new SlackApiClient({
+        botToken: "t",
+        clock: stubClock(delays),
+        fetch: always,
+        ...(retries === undefined ? {} : { maxRateLimitRetries: retries }),
+      });
+      await expect(api.postMessage(message)).rejects.toMatchObject({ code: "http_429" });
+      expect(count).toBe(calls);
+      expect(delays).toHaveLength(calls - 1);
+    }
+  });
+
+  it("only a 429 is waited out: a 500 is raised at once", async () => {
+    const delays: number[] = [];
+    let count = 0;
+    const failing: typeof fetch = () => {
+      count += 1;
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    };
+    const api = new SlackApiClient({ botToken: "t", clock: stubClock(delays), fetch: failing });
+    await expect(api.postMessage(message)).rejects.toMatchObject({ code: "http_500" });
+    expect([count, delays]).toStrictEqual([1, []]);
+  });
+});

@@ -57,7 +57,7 @@ export class SlackApiClient {
       channel: message.channel,
       text: message.text,
       blocks: message.blocks,
-      ...(message.threadTs === undefined ? {} : { thread_ts: message.threadTs }),
+      thread_ts: message.threadTs, // left out of the JSON when undefined
     });
     const channel = textOf(body.channel);
     const ts = textOf(body.ts);

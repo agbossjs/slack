@@ -10,7 +10,7 @@ import {
   type ChannelPauseReassignedEvent,
   type ChannelPauseTimeoutChangedEvent,
 } from "@agboss/core";
-import { pauseCard, type Card, type CardView } from "../blocks/pause-card.js";
+import { pauseCard, type Card, type CardContext } from "../blocks/pause-card.js";
 import { APPROVAL_BUTTONS, type SlackButton } from "../blocks/slack-button.js";
 import type { SlackApiClient, SlackMessageRef } from "../client/slack-api.js";
 import { SlackMessageUnknownError } from "../support/errors.js";
@@ -28,7 +28,8 @@ export interface SlackChannelOptions {
   readonly locate: MessageLocator;
   /** Default Approve / Reject (`ApprovalDecision`); an `@ExternalTask` lists its own answers. */
   readonly buttons?: readonly SlackButton[];
-  readonly title?: (view: CardView) => string;
+  /** The card's title from what the pause asks; default names the tool, or says a task is waiting. */
+  readonly title?: (context: CardContext) => string;
   readonly logger?: SlackLogger;
   /** How many deliveries and messages are remembered in this process; default 2048. */
   readonly memory?: number;
@@ -36,7 +37,22 @@ export interface SlackChannelOptions {
 
 const DEFAULT_MEMORY = 2048;
 
-const defaultTitle = (view: CardView): string =>
+/** What a notice names of a pause. */
+interface Notice {
+  readonly pauseId: string;
+  readonly deliveryId: string;
+  readonly input: unknown;
+  readonly toolCall?: CardContext["toolCall"];
+}
+
+/** How a refreshed card ends: its status line, whether it can still be answered, who it is for. */
+interface CardShape {
+  readonly open: boolean;
+  readonly status?: string;
+  readonly assignees?: readonly string[];
+}
+
+const defaultTitle = (view: CardContext): string =>
   view.toolCall === undefined
     ? "A task is waiting for your answer"
     : `Approval needed: ${view.toolCall.tool}`;
@@ -51,7 +67,7 @@ const defaultTitle = (view: CardView): string =>
 })
 export class SlackChannel<TTarget = never> {
   readonly #options: SlackChannelOptions;
-  readonly #deliveries: OnceLedger<true>;
+  readonly #deliveries: OnceLedger<void>;
   readonly #sent = new Map<string, SlackMessageRef>();
 
   constructor(options: SlackChannelOptions) {
@@ -67,84 +83,73 @@ export class SlackChannel<TTarget = never> {
   }
 
   async onPauseClosed(event: ChannelPauseClosedEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, closedStatus(event.reason, event.actor), false);
+    await this.#refresh(event, undefined, {
+      open: false,
+      status: closedStatus(event.reason, event.actor),
+    });
   }
 
   async onPauseAnswerNotTaken(event: ChannelPauseAnswerNotTakenEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, "Answer not taken: the run ended first", false);
+    await this.#refresh(event, undefined, {
+      open: false,
+      status: "Answer not taken: the run ended first",
+    });
   }
 
   async onPauseTimeoutChanged(event: ChannelPauseTimeoutChangedEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, deadlineStatus(event.expiresAt), true);
+    await this.#refresh(event, undefined, { open: true, status: deadlineStatus(event.expiresAt) });
   }
 
   async onPauseExpiring(event: ChannelPauseExpiringEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, expiringStatus(event.expiresAt), true);
+    await this.#refresh(event, undefined, { open: true, status: expiringStatus(event.expiresAt) });
   }
 
   async onPauseReassigned(event: ChannelPauseReassignedEvent<TTarget>): Promise<void> {
     const ref = event.externalRef === undefined ? undefined : refOf(event.externalRef);
-    await this.#refresh(event, ref, "Reassigned", true, event.assignees);
+    await this.#refresh(event, ref, {
+      open: true,
+      status: "Reassigned",
+      assignees: event.assignees,
+    });
   }
 
   async onPauseJoinFailed(event: ChannelPauseJoinFailedEvent<TTarget>): Promise<void> {
     const status = `The step failed (${event.errorCode}); its error path is running`;
-    await this.#refresh(event, undefined, status, false);
+    await this.#refresh(event, undefined, { open: false, status });
   }
 
   async #post(ask: ChannelAsk<TTarget>): Promise<SlackMessageRef> {
     const target = this.#options.channel;
     const channel = typeof target === "string" ? target : target(ask);
-    const card = this.#cardOf(ask, ask.pauseId, undefined, true, ask.assignees);
+    const card = this.#cardOf(ask, ask.pauseId, { open: true });
     const ref = await this.#options.api.postMessage({ channel, ...card });
     this.#remember(ask.pauseId, ref);
     return ref;
   }
 
-  #cardOf(
-    notice: { readonly input: unknown; readonly toolCall?: CardView["toolCall"] },
-    pauseId: string,
-    status: string | undefined,
-    open: boolean,
-    assignees?: readonly string[],
-  ): Card {
-    const view: CardView = {
-      title: "",
-      input: notice.input,
-      ...(notice.toolCall === undefined ? {} : { toolCall: notice.toolCall }),
-      ...(assignees === undefined ? {} : { assignees }),
-    };
-    const title = (this.#options.title ?? defaultTitle)(view);
-    const buttons = open ? (this.#options.buttons ?? APPROVAL_BUTTONS) : [];
-    return pauseCard(
-      { ...view, title },
-      { pauseId, buttons, ...(status === undefined ? {} : { status }) },
-    );
+  #cardOf(context: CardContext, pauseId: string, shape: CardShape): Card {
+    const title = (this.#options.title ?? defaultTitle)(context);
+    const buttons = shape.open ? (this.#options.buttons ?? APPROVAL_BUTTONS) : [];
+    return pauseCard({ ...context, title }, { pauseId, buttons, status: shape.status });
   }
 
   /** Edits the pause's message once per delivery; a failed edit is retried by the core's redelivery. */
   async #refresh(
-    event: {
-      readonly pauseId: string;
-      readonly deliveryId: string;
-      readonly input: unknown;
-      readonly toolCall?: CardView["toolCall"];
-    },
+    event: Notice,
     hint: SlackMessageRef | undefined,
-    status: string,
-    open: boolean,
-    assignees?: readonly string[],
+    shape: CardShape,
   ): Promise<void> {
     await this.#deliveries.run(
       event.deliveryId,
       async () => {
         const ref = hint ?? (await this.#find(event.pauseId));
         if (ref === undefined) throw new SlackMessageUnknownError();
-        await this.#options.api.updateMessage(
-          ref,
-          this.#cardOf(event, event.pauseId, status, open, assignees),
-        );
-        return true;
+        const context = {
+          input: event.input,
+          toolCall: event.toolCall,
+          assignees: shape.assignees,
+        };
+        await this.#options.api.updateMessage(ref, this.#cardOf(context, event.pauseId, shape));
       },
       () => true,
     );
@@ -155,10 +160,8 @@ export class SlackChannel<TTarget = never> {
     try {
       const ref = await this.#find(pauseId);
       if (ref === undefined) return;
-      await this.#options.api.updateMessage(
-        ref,
-        this.#cardOf(ask, pauseId, "Reassigned: a newer card replaces this one", false),
-      );
+      const shape = { open: false, status: "Reassigned: a newer card replaces this one" };
+      await this.#options.api.updateMessage(ref, this.#cardOf(ask, pauseId, shape));
     } catch {
       (this.#options.logger ?? SILENT_LOGGER).warn("slack.replace-failed");
     }

@@ -38,7 +38,12 @@ export const SHARDS = {
   channel: {
     timeoutMS: 15_000,
     mutate: ["src/channel/*.ts", "src/blocks/*.ts", "src/client/*.ts", "src/support/secret.ts"],
-    tests: ["tests/slack-channel.test.ts", "tests/slack-api.test.ts", CONTRACT],
+    tests: [
+      "tests/slack-channel.test.ts",
+      "tests/slack-api.test.ts",
+      "tests/slack-card.test.ts",
+      CONTRACT,
+    ],
   },
 };
 

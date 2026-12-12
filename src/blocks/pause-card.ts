@@ -3,11 +3,15 @@ import type { SlackBlock } from "./slack-block.js";
 import type { SlackButton } from "./slack-button.js";
 
 /** What a card shows of a pause. `input` is already masked by the framework. */
-export interface CardView {
-  readonly title: string;
+export interface CardContext {
   readonly input: unknown;
   readonly toolCall?: { readonly tool: string; readonly summary?: string };
   readonly assignees?: readonly string[];
+}
+
+/** A card's context and its title. */
+export interface CardView extends CardContext {
+  readonly title: string;
 }
 
 export interface Card {
@@ -24,11 +28,8 @@ const valueText = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
 
 function fieldLines(input: unknown): string[] {
-  if (typeof input !== "object" || input === null || Array.isArray(input)) {
-    return input === undefined || input === null
-      ? []
-      : [escapeMrkdwn(clip(valueText(input), MAX_VALUE))];
-  }
+  if (typeof input !== "object" || input === null || Array.isArray(input))
+    return [escapeMrkdwn(clip(valueText(input), MAX_VALUE))];
   return Object.entries(input)
     .slice(0, MAX_FIELDS)
     .map(
@@ -43,8 +44,9 @@ function bodyOf(view: CardView): string {
     const summary = view.toolCall.summary === undefined ? "" : ` — ${view.toolCall.summary}`;
     lines.unshift(escapeMrkdwn(clip(`Tool: ${view.toolCall.tool}${summary}`, MAX_VALUE)));
   }
-  const people = (view.assignees ?? []).filter((one) => USER_ID.test(one));
-  if (people.length > 0) lines.push(`For: ${people.map((id) => `<@${id}>`).join(" ")}`);
+  const people = view.assignees?.filter((one) => USER_ID.test(one));
+  if (people !== undefined && people.length > 0)
+    lines.push(`For: ${people.map((id) => `<@${id}>`).join(" ")}`);
   return clip(lines.join("\n"), MAX_SECTION) || " ";
 }
 
