@@ -1,0 +1,83 @@
+import { createHmac } from "node:crypto";
+import type { SlackWebhookRequest } from "../../src/index.js";
+
+export const SIGNING_SECRET = "8f742231b10e8888abcd99yyyzzz85a5";
+
+/** Signs `body` as Slack does at `epochSeconds`. */
+export function signature(body: string, epochSeconds: number, secret = SIGNING_SECRET): string {
+  return `v0=${createHmac("sha256", secret)
+    .update(`v0:${String(epochSeconds)}:${body}`)
+    .digest("hex")}`;
+}
+
+/** A request as Slack posts it, signed at `epochSeconds`. */
+export function signedRequest(
+  body: string,
+  epochSeconds: number,
+  contentType = "application/json",
+  extra: Record<string, string> = {},
+): SlackWebhookRequest {
+  return {
+    headers: {
+      "X-Slack-Request-Timestamp": String(epochSeconds),
+      "X-Slack-Signature": signature(body, epochSeconds),
+      "Content-Type": contentType,
+      ...extra,
+    },
+    body,
+  };
+}
+
+export interface ClickOptions {
+  readonly pauseId?: string;
+  readonly actionId?: string;
+  readonly userId?: string;
+  readonly teamId?: string;
+  readonly channel?: string;
+  readonly ts?: string;
+  readonly triggerId?: string;
+}
+
+/** The `block_actions` payload of a click on a card's button. */
+export function clickPayload(options: ClickOptions = {}): Record<string, unknown> {
+  return {
+    type: "block_actions",
+    trigger_id: options.triggerId ?? "trigger-1",
+    user: { id: options.userId ?? "U_APPROVER" },
+    team: { id: options.teamId ?? "T_ACME" },
+    channel: { id: options.channel ?? "C100" },
+    message: { ts: options.ts ?? "111.222" },
+    actions: [
+      {
+        action_id: options.actionId ?? "agboss_approve",
+        value: options.pauseId ?? "0123456789abcdef0123456789abcdef",
+        action_ts: "1700000000.0001",
+      },
+    ],
+  };
+}
+
+/** Interactivity posts a form with a `payload` field. */
+export const formOf = (payload: Record<string, unknown>): string =>
+  new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
+
+/** The Events API callback of a threaded reply. */
+export function replyEvent(
+  text: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    type: "event_callback",
+    event_id: "Ev1",
+    team_id: "T_ACME",
+    event: {
+      type: "message",
+      user: "U_REPLIER",
+      text,
+      channel: "C100",
+      ts: "111.500",
+      thread_ts: "111.222",
+      ...extra,
+    },
+  };
+}
