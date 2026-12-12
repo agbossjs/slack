@@ -3,7 +3,7 @@ import type { SlackClock } from "../support/clock.js";
 import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
 import { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
-import { SILENT_LOGGER } from "../support/logger.js";
+import { SILENT_LOGGER, errorName } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import { resolveSecret, type SecretSource } from "../support/secret.js";
 import { SignatureVerdict, verifySlackSignature } from "../signing/slack-signature.js";
@@ -63,6 +63,7 @@ export function slackWebhookListener(
   const answer = async (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
     if (Buffer.byteLength(request.body) > maxBytes) return { status: 413 };
     const verdict = verifySlackSignature({
+      // Stryker disable next-line StringLiteral: the setting's name only words an error the handler turns into a bare 500
       signingSecret: await resolveSecret(options.signingSecret, "the signing secret"),
       timestamp: headerOf(request, "x-slack-request-timestamp"),
       signature: headerOf(request, "x-slack-signature"),
@@ -84,7 +85,7 @@ export function slackWebhookListener(
   const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> =>
     answer(request).catch((error: unknown) => {
       logger.warn("slack.webhook-failed", {
-        error: error instanceof Error ? error.name : "unknown",
+        error: errorName(error),
       });
       return { status: 500 };
     });

@@ -13,10 +13,10 @@ export function textOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-/** Parses JSON text into an object; `undefined` when it is no JSON or no object. */
-export function parseObject(text: string): JsonObject | undefined {
+/** Parses JSON text into an object; `undefined` when it is no JSON, no object, or no text (`null`). */
+export function parseObject(text: string | null): JsonObject | undefined {
   try {
-    return asObject(JSON.parse(text));
+    return asObject(JSON.parse(String(text)));
   } catch {
     return undefined;
   }

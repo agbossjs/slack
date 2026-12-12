@@ -3,6 +3,11 @@ import type { PauseActor } from "@agboss/core";
 import type { SlackMessageRef } from "../client/slack-api.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
 
+/** Who acted, as Slack names them: always with a team. */
+export interface SlackActor extends PauseActor {
+  readonly orgId: string;
+}
+
 /** What a verified Slack payload asks, read down to the facts the dispatcher needs. */
 export type SlackInbound =
   | {
@@ -10,7 +15,7 @@ export type SlackInbound =
       readonly key: string;
       readonly actionId: string;
       readonly pauseId: string;
-      readonly actor: PauseActor;
+      readonly actor: SlackActor;
       /** The team the envelope names; it may differ from the user's own in a shared (Slack Connect) channel. */
       readonly envelopeTeamId?: string;
       readonly message: SlackMessageRef;
@@ -20,7 +25,7 @@ export type SlackInbound =
       readonly key: string;
       readonly thread: SlackMessageRef;
       readonly text: string;
-      readonly actor: PauseActor;
+      readonly actor: SlackActor;
       readonly envelopeTeamId?: string;
     }
   /** A block action whose identity or message is missing: refused, never guessed. */
@@ -36,7 +41,7 @@ const digestOf = (payload: JsonObject): string =>
 
 /** A person with the team of their own (the user's, never the envelope's when both are given) and the envelope's. */
 interface Person {
-  readonly actor: PauseActor;
+  readonly actor: SlackActor;
   readonly envelopeTeamId?: string;
 }
 
@@ -71,10 +76,11 @@ function clickOf(
   payload: JsonObject,
 ): { actionId: string; pauseId: string; key: string } | undefined {
   const first = asObject(Array.isArray(payload.actions) ? payload.actions[0] : undefined);
-  const actionId = textOf(first?.action_id);
-  const pauseId = textOf(first?.value);
+  if (first === undefined) return undefined;
+  const actionId = textOf(first.action_id);
+  const pauseId = textOf(first.value);
   if (actionId === undefined || pauseId === undefined) return undefined;
-  const stamp = textOf(first?.action_ts) ?? digestOf(payload);
+  const stamp = textOf(first.action_ts) ?? digestOf(payload);
   return { actionId, pauseId, key: `a:${textOf(payload.trigger_id) ?? ""}:${stamp}` };
 }
 
@@ -93,30 +99,32 @@ const isPersonsMessage = (event: JsonObject): boolean =>
   event.type === "message" && event.subtype === undefined && event.bot_id === undefined;
 
 /** A message event that is a person's reply inside a thread; `undefined` for anything else. */
-function threadedReplyOf(
-  event: JsonObject,
-): { thread: SlackMessageRef; text: string; userId: string; userTeam?: string } | undefined {
+function threadedReplyOf(event: JsonObject):
+  | {
+      thread: SlackMessageRef;
+      text: string;
+      userId: string | undefined;
+      userTeam: string | undefined;
+    }
+  | undefined {
   if (!isPersonsMessage(event)) return undefined;
   const ts = textOf(event.thread_ts);
   const channel = textOf(event.channel);
   const text = textOf(event.text);
   const userId = textOf(event.user);
-  if (ts === undefined || channel === undefined || text === undefined || userId === undefined)
-    return undefined;
+  if (ts === undefined || channel === undefined || text === undefined) return undefined;
   if (ts === textOf(event.ts)) return undefined;
   const userTeam = textOf(event.user_team) ?? textOf(event.team);
-  return { thread: { channel, ts }, text, userId, ...(userTeam === undefined ? {} : { userTeam }) };
+  return { thread: { channel, ts }, text, userId, userTeam };
 }
 
 /** Reads an Events API callback: only a person's threaded reply is acted on. */
 function replyOf(payload: JsonObject): SlackInbound {
   const event = asObject(payload.event);
   const reply = event === undefined ? undefined : threadedReplyOf(event);
-  const person =
-    reply === undefined
-      ? undefined
-      : personOf(reply.userId, reply.userTeam, textOf(payload.team_id));
-  if (reply === undefined || person === undefined) return IGNORE;
+  if (reply === undefined) return IGNORE;
+  const person = personOf(reply.userId, reply.userTeam, textOf(payload.team_id));
+  if (person === undefined) return IGNORE;
   return {
     ...person,
     kind: "reply",

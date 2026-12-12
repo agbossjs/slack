@@ -19,7 +19,14 @@ export const SHARDS = {
   dispatch: {
     timeoutMS: 15_000,
     mutate: ["src/dispatch/*.ts", "src/support/once-ledger.ts", "src/webhook/*.ts"],
-    tests: [WEBHOOK, SOCKET, CONTRACT],
+    tests: [
+      WEBHOOK,
+      SOCKET,
+      CONTRACT,
+      "tests/slack-inbound.test.ts",
+      "tests/slack-ledger-lookup.test.ts",
+      "tests/slack-webhook-request.test.ts",
+    ],
   },
   // the connection's state machine: ack, reconnect, refresh, stop
   socket: {

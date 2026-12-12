@@ -22,18 +22,15 @@ export type PayloadRead =
 
 /** A header's value whatever the case of its name. */
 export function headerOf(request: SlackWebhookRequest, name: string): string | undefined {
-  const found = Object.keys(request.headers).find((key) => key.toLowerCase() === name);
-  return found === undefined ? undefined : request.headers[found];
+  return Object.entries(request.headers).find(([key]) => key.toLowerCase() === name)?.[1];
 }
 
 /** Interactivity posts `payload=<json>` as a form; the Events API posts JSON. */
 function jsonOf(request: SlackWebhookRequest): ReturnType<typeof parseObject> {
   const body =
     typeof request.body === "string" ? request.body : new TextDecoder().decode(request.body);
-  const type = headerOf(request, "content-type") ?? "";
-  if (!type.startsWith("application/x-www-form-urlencoded")) return parseObject(body);
-  const payload = new URLSearchParams(body).get("payload");
-  return payload === null ? undefined : parseObject(payload);
+  const isForm = headerOf(request, "content-type")?.startsWith("application/x-www-form-urlencoded");
+  return parseObject(isForm === true ? new URLSearchParams(body).get("payload") : body);
 }
 
 /** Reads a request whose signature has been checked. */

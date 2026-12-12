@@ -1,7 +1,7 @@
 import { AllowInProcessState, PauseError, PauseStatus, type ResumeRequest } from "@agboss/core";
 import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
-import { SILENT_LOGGER } from "../support/logger.js";
+import { SILENT_LOGGER, errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
@@ -52,7 +52,7 @@ export class SlackDispatcher {
       .run(inbound.key, () => this.#handle(inbound), isSettled)
       .catch((error: unknown) => {
         (this.#options.logger ?? SILENT_LOGGER).warn("slack.dispatch-failed", {
-          error: error instanceof Error ? error.name : "unknown",
+          error: errorName(error),
         });
         return DispatchOutcome.Failed;
       });
@@ -91,7 +91,7 @@ export class SlackDispatcher {
     if (allowed === undefined) return true;
     const { envelopeTeamId } = inbound;
     if (envelopeTeamId !== undefined && envelopeTeamId !== inbound.actor.orgId) return false;
-    return inbound.actor.orgId !== undefined && allowed.includes(inbound.actor.orgId);
+    return allowed.includes(inbound.actor.orgId);
   }
 
   #find(inbound: Verified): Promise<FoundPause | undefined> {

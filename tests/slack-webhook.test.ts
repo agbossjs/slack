@@ -375,6 +375,7 @@ describe("the handler never rejects and caps the body", () => {
     const result = await listener.handler(click());
     expect(result.status).toBe(500);
     expect(logged.join()).toContain("slack.dispatch-failed");
+    expect(logged.join()).not.toContain("store down");
     build({ signingSecret: () => Promise.reject(new Error("vault down")) });
     expect((await listener.handler(click())).status).toBe(500);
   });
@@ -418,5 +419,52 @@ describe("a click is bound to its message and its tenant", () => {
       signedRequest(formOf(forged), epoch(), "application/x-www-form-urlencoded"),
     );
     expect(app.seen[0]?.options).toMatchObject({ tenantId: TENANT });
+  });
+});
+
+describe("what the core may refuse after the listing", () => {
+  it("answers 404 when the pause vanished between the listing and the resume", async () => {
+    app.failures = [new PauseError.UnknownPause({ message: "gone" })];
+    expect((await listener.handler(click())).status).toBe(404);
+  });
+
+  it("logs only the class of an unexpected failure", async () => {
+    app.failures = [new TypeError("refund 10 to account 123")];
+    expect((await listener.handler(click())).status).toBe(500);
+    expect(logged).toStrictEqual(['slack.dispatch-failed {"error":"TypeError"}']);
+  });
+
+  it("without a channelName any channel's pause with the right message may be answered", async () => {
+    build({ channelName: undefined });
+    expect((await listener.handler(click())).status).toBe(200);
+  });
+});
+
+describe("what the listener logs and leaves behind", () => {
+  it("logs a rejected request by its verdict only, and a failed one by its error class only", async () => {
+    await listener.handler({ ...click(), body: "tampered" });
+    build({ signingSecret: () => Promise.reject(new TypeError("vault says: hunter2")) });
+    await listener.handler(click());
+    expect(logged).toStrictEqual([
+      'slack.webhook-rejected {"verdict":"mismatch"}',
+      'slack.webhook-failed {"error":"TypeError"}',
+    ]);
+  });
+
+  it("leaves no timer behind once the answer is in, and stops the one it started when the work is slow", async () => {
+    const active = new Set<symbol>();
+    const watched = {
+      now: () => clock.now(),
+      sleep: (delay: Parameters<VirtualClock["sleep"]>[0], signal?: AbortSignal) => {
+        const id = Symbol("sleep");
+        active.add(id);
+        const done = clock.sleep(delay, signal).finally(() => active.delete(id));
+        signal?.addEventListener("abort", () => active.delete(id));
+        return done;
+      },
+    };
+    build({ clock: watched });
+    expect((await listener.handler(click())).status).toBe(200);
+    expect(active.size).toBe(0);
   });
 });

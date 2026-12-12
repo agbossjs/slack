@@ -10,11 +10,8 @@ export interface FoundPause {
   readonly pause: ListedPause;
 }
 
-async function scopeOf(
-  options: SlackInboundOptions,
-  pauseId: string | undefined,
-): Promise<PauseScope> {
-  const tenantId = pauseId === undefined ? undefined : await options.resolveTenantId?.(pauseId);
+async function scopeOf(options: SlackInboundOptions, pauseId: string): Promise<PauseScope> {
+  const tenantId = await options.resolveTenantId?.(pauseId);
   return tenantId === undefined ? { allTenants: true } : { tenantId };
 }
 
