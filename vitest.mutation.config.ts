@@ -9,6 +9,7 @@ export default defineConfig({
     include: [...shard.tests],
     exclude: ["node_modules/**"],
     expect: { requireAssertions: true },
-    testTimeout: 20_000,
+    testTimeout: 5_000,
+    hookTimeout: 5_000,
   },
 });

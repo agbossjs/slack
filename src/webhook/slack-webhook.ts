@@ -22,6 +22,8 @@ export interface SlackWebhookOptions extends SlackInboundOptions {
   /** The application's runtime clock: the replay window is read on it. */
   readonly clock: SlackClock;
   /** How long a request waits for `app.resume` before it is acknowledged anyway; default 2.5 s (Slack gives 3 s). */
+  /** The largest body accepted, in bytes, checked before anything is read of it; default 1 MiB (413). The route should cap the read too. */
+  readonly maxBodyBytes?: number;
   readonly ackWithin?: ReturnType<typeof seconds>;
 }
 
@@ -42,6 +44,8 @@ const STATUS: Readonly<Record<DispatchOutcome, number>> = {
 };
 
 const DEFAULT_ACK = seconds(2.5);
+/** Slack's interactivity and event bodies are a few KB; a megabyte is far above any real one. */
+const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 
 /**
  * Signed HTTPS webhooks: Slack's v0 signature over the raw body is checked first (constant time,
@@ -55,7 +59,9 @@ export function slackWebhookListener(
 ): SlackWebhookListener {
   const dispatcher = new SlackDispatcher(app, options);
   const logger = options.logger ?? SILENT_LOGGER;
-  const handler = async (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
+  const maxBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const answer = async (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
+    if (Buffer.byteLength(request.body) > maxBytes) return { status: 413 };
     const verdict = verifySlackSignature({
       signingSecret: await resolveSecret(options.signingSecret, "the signing secret"),
       timestamp: headerOf(request, "x-slack-request-timestamp"),
@@ -74,6 +80,14 @@ export function slackWebhookListener(
     const outcome = await within(dispatcher.dispatch(read.inbound), options);
     return { status: STATUS[outcome] };
   };
+  // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
+  const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> =>
+    answer(request).catch((error: unknown) => {
+      logger.warn("slack.webhook-failed", {
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return { status: 500 };
+    });
   return { handler, settled: () => dispatcher.settled() };
 }
 

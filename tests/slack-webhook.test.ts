@@ -92,7 +92,7 @@ describe("webhook signature and replay", () => {
 
   it("fails closed when the signing secret cannot be read", async () => {
     build({ signingSecret: () => "" });
-    await expect(listener.handler(click())).rejects.toThrow(/signing secret/);
+    expect((await listener.handler(click())).status).toBe(500);
     expect(app.seen).toStrictEqual([]);
   });
 
@@ -310,5 +310,113 @@ describe("a threaded reply", () => {
     app.failures = [new PauseError.UninterpretableReply({ message: "?" })];
     expect((await listener.handler(reply("hmm"))).status).toBe(200);
     expect(app.recorded).toStrictEqual([]);
+  });
+});
+
+describe("the actor's team in shared (Slack Connect) channels", () => {
+  const withTeams = (envelope: string | undefined, user: string | undefined, id = "t-x") => {
+    const payload = clickPayload({ triggerId: id });
+    return signedRequest(
+      formOf({
+        ...payload,
+        team: envelope === undefined ? undefined : { id: envelope },
+        user: { id: "U_APPROVER", ...(user === undefined ? {} : { team_id: user }) },
+      }),
+      epoch(),
+      "application/x-www-form-urlencoded",
+    );
+  };
+
+  it("takes the user's own team as the actor's org, not the envelope's", async () => {
+    await listener.handler(withTeams("T_ACME", "T_GUEST"));
+    expect(app.seen[0]?.options).toMatchObject({ actor: { id: "U_APPROVER", orgId: "T_GUEST" } });
+  });
+
+  it("refuses a foreign user whose envelope team is an allowed one", async () => {
+    build({ allowedTeamIds: ["T_ACME"] });
+    expect((await listener.handler(withTeams("T_ACME", "T_FOREIGN"))).status).toBe(403);
+    expect(app.seen).toStrictEqual([]);
+  });
+
+  it("refuses when the envelope and the user's team differ, even if the user's is allowed", async () => {
+    build({ allowedTeamIds: ["T_GUEST"] });
+    expect((await listener.handler(withTeams("T_ACME", "T_GUEST"))).status).toBe(403);
+    expect(app.seen).toStrictEqual([]);
+  });
+
+  it("accepts a user whose team is allowed and agrees with the envelope", async () => {
+    build({ allowedTeamIds: ["T_ACME"] });
+    expect((await listener.handler(withTeams("T_ACME", "T_ACME"))).status).toBe(200);
+  });
+
+  it("falls back to the envelope team only when the user has none, or the envelope has none", async () => {
+    build({ allowedTeamIds: ["T_ACME"] });
+    expect((await listener.handler(withTeams("T_ACME", undefined))).status).toBe(200);
+    expect((await listener.handler(withTeams(undefined, "T_ACME", "t-y"))).status).toBe(200);
+    build({ allowedTeamIds: ["T_ACME"] });
+    expect((await listener.handler(withTeams(undefined, "T_OTHER", "t-z"))).status).toBe(403);
+  });
+
+  it("applies the same to a threaded reply: user_team first, mismatch refused", async () => {
+    build({ allowedTeamIds: ["T_ACME"] });
+    const reply = (extra: Record<string, unknown>, id: string) =>
+      signedRequest(JSON.stringify({ ...replyEvent("ok", extra), event_id: id }), epoch());
+    expect((await listener.handler(reply({ user_team: "T_FOREIGN" }, "E1"))).status).toBe(403);
+    expect(app.seen).toStrictEqual([]);
+    expect((await listener.handler(reply({ user_team: "T_ACME" }, "E2"))).status).toBe(200);
+    expect(app.seen).toHaveLength(1);
+    expect(app.seen[0]?.options).toMatchObject({ actor: { orgId: "T_ACME" } });
+  });
+});
+
+describe("the handler never rejects and caps the body", () => {
+  it("answers 500 instead of rejecting when something throws inside", async () => {
+    app.listPauses = () => Promise.reject(new Error("store down"));
+    const result = await listener.handler(click());
+    expect(result.status).toBe(500);
+    expect(logged.join()).toContain("slack.dispatch-failed");
+    build({ signingSecret: () => Promise.reject(new Error("vault down")) });
+    expect((await listener.handler(click())).status).toBe(500);
+  });
+
+  it("refuses a body over the cap with 413 before checking or parsing it", async () => {
+    build({ maxBodyBytes: 100 });
+    const big = signedRequest("x".repeat(101), epoch());
+    expect((await listener.handler(big)).status).toBe(413);
+    const edge = signedRequest("x".repeat(100), epoch());
+    expect((await listener.handler(edge)).status).toBe(400);
+  });
+
+  it("caps a multi-byte body by its bytes, not its characters", async () => {
+    build({ maxBodyBytes: 100 });
+    expect((await listener.handler(signedRequest("é".repeat(60), epoch()))).status).toBe(413);
+  });
+
+  it("allows a megabyte by default and no more", async () => {
+    expect((await listener.handler(signedRequest("x".repeat(1_048_577), epoch()))).status).toBe(
+      413,
+    );
+    expect((await listener.handler(signedRequest("x".repeat(1_048_576), epoch()))).status).toBe(
+      400,
+    );
+  });
+});
+
+describe("a click is bound to its message and its tenant", () => {
+  it("answers another tenant's pause only from that pause's own message, in its own tenant", async () => {
+    const own = click({ pauseId: OTHER_PAUSE, ts: "999.000", triggerId: "o1" });
+    expect((await listener.handler(own)).status).toBe(200);
+    expect(app.seen[0]?.options).toMatchObject({ tenantId: "tenant-8" });
+    const crossed = click({ pauseId: PAUSE, ts: "999.000", triggerId: "o2" });
+    expect((await listener.handler(crossed)).status).toBe(403);
+    expect(app.seen).toHaveLength(1);
+  });
+
+  it("the tenant comes from the pause's listing, never from the click", async () => {
+    const forged = { ...clickPayload(), tenant_id: "tenant-8", team: { id: "T_ACME" } };
+    await listener.handler(
+      signedRequest(formOf(forged), epoch(), "application/x-www-form-urlencoded"),
+    );
+    expect(app.seen[0]?.options).toMatchObject({ tenantId: TENANT });
   });
 });

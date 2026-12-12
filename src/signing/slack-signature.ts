@@ -32,7 +32,7 @@ const TIMESTAMP = /^\d{1,12}$/;
 const SIGNATURE = /^v0=[0-9a-f]{64}$/;
 
 /** The HMAC-SHA256 of `v0:<timestamp>:<body>` as Slack signs it, in bytes. */
-function expectedDigest(secret: string, timestamp: string, body: Uint8Array): Buffer {
+function expectedDigest(secret: string, timestamp: string, body: string | Uint8Array): Buffer {
   return createHmac("sha256", secret).update(`v0:${timestamp}:`).update(body).digest();
 }
 
@@ -45,9 +45,8 @@ export function verifySlackSignature(input: SignatureInput): SignatureVerdict {
   const { timestamp, signature } = input;
   if (timestamp === undefined || signature === undefined) return SignatureVerdict.Missing;
   if (!TIMESTAMP.test(timestamp) || !SIGNATURE.test(signature)) return SignatureVerdict.Malformed;
-  const body = typeof input.rawBody === "string" ? Buffer.from(input.rawBody) : input.rawBody;
   const given = Buffer.from(signature.slice(3), "hex");
-  if (!timingSafeEqual(given, expectedDigest(input.signingSecret, timestamp, body)))
+  if (!timingSafeEqual(given, expectedDigest(input.signingSecret, timestamp, input.rawBody)))
     return SignatureVerdict.Mismatch;
   const age = Math.abs(input.now.getTime() - Number(timestamp) * 1000);
   return age <= SLACK_REPLAY_WINDOW_MS ? SignatureVerdict.Valid : SignatureVerdict.Stale;

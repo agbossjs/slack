@@ -67,7 +67,7 @@ export class SlackDispatcher {
   }
 
   async #handle(inbound: Verified): Promise<DispatchOutcome> {
-    if (!this.#teamAllowed(inbound.actor.orgId)) return DispatchOutcome.Forbidden;
+    if (!this.#teamAllowed(inbound)) return DispatchOutcome.Forbidden;
     const found = await this.#find(inbound);
     if (found === undefined)
       return inbound.kind === "action" ? DispatchOutcome.Unknown : DispatchOutcome.Ignored;
@@ -85,9 +85,13 @@ export class SlackDispatcher {
     }
   }
 
-  #teamAllowed(teamId: string | undefined): boolean {
+  /** The user's own team must be allowed, and agree with the envelope's when it names one (shared channels). */
+  #teamAllowed(inbound: Verified): boolean {
     const allowed = this.#options.allowedTeamIds;
-    return allowed === undefined || (teamId !== undefined && allowed.includes(teamId));
+    if (allowed === undefined) return true;
+    const { envelopeTeamId } = inbound;
+    if (envelopeTeamId !== undefined && envelopeTeamId !== inbound.actor.orgId) return false;
+    return inbound.actor.orgId !== undefined && allowed.includes(inbound.actor.orgId);
   }
 
   #find(inbound: Verified): Promise<FoundPause | undefined> {

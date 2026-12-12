@@ -50,6 +50,8 @@ describe("Slack request signing", () => {
     `v0=${"g".repeat(64)}`,
     `v0=${"a".repeat(63)}`,
     signature(BODY, EPOCH).toUpperCase(),
+    `x${signature(BODY, EPOCH)}`,
+    `${signature(BODY, EPOCH)}0`,
   ])("refuses a malformed signature %j", (bad) => {
     expect(verdictOf({ signature: bad })).toBe(SignatureVerdict.Malformed);
   });
