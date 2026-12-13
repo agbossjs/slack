@@ -16,11 +16,3 @@ export class SlackApiError extends Error {
     this.name = "SlackApiError";
   }
 }
-
-/** A lifecycle notice named a pause whose Slack message this channel cannot find. */
-export class SlackMessageUnknownError extends Error {
-  constructor() {
-    super("@agboss/slack: the pause's Slack message is unknown, so it cannot be updated");
-    this.name = "SlackMessageUnknownError";
-  }
-}

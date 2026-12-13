@@ -10,6 +10,8 @@ import {
   type ResumeOptions,
   type ResumeRequest,
 } from "@agboss/core";
+import { FakeTransportApp } from "@agboss/core/testing/contracts";
+import type { LogEntry } from "@agboss/core";
 import type { SlackPauseApp } from "../../src/index.js";
 
 export const PAUSE = "0123456789abcdef0123456789abcdef";
@@ -71,6 +73,22 @@ export class FakeApp implements SlackPauseApp {
   }
 
   readonly #recorded = new Set<SeenResume>();
+
+  /** The application's runtime services (`Clock`, `Logger`, `RateLimitRepository`), as the contract's fake gives them. */
+  readonly services: FakeTransportApp;
+
+  constructor(services: FakeTransportApp = new FakeTransportApp()) {
+    this.services = services;
+  }
+
+  /** The entries the application's `Logger` was written. */
+  get logged(): readonly LogEntry[] {
+    return this.services.logged;
+  }
+
+  resolve<T>(token: abstract new (...args: never[]) => T): T {
+    return this.services.resolve(token);
+  }
 
   listPauses(query?: PausesQuery): Promise<Page<ListedPause>> {
     this.queries.push(query);

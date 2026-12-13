@@ -18,4 +18,5 @@ passes its `channelTransportContract`; it never changes the core.
 - Security (payment-grade): the signature is checked on the raw bytes before parsing, fail closed;
   a click is bound to its pause (button, open pause, channel name, externalRef = the clicked message);
   never log a token, secret, body or message text.
+- A notice edits the card of `event.externalRef` and nothing else: no ref, no edit (debug log); never a search or a guess. Clock and logger of a listener come from `app.resolve` unless an option overrides them.
 - `@agboss/core` is pinned exactly in `peerDependencies` and `devDependencies`.

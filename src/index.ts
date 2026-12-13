@@ -1,5 +1,4 @@
 export { SlackChannel, type SlackChannelOptions } from "./channel/slack-channel.js";
-export { locatorOfApp, type MessageLocator } from "./channel/message-index.js";
 export { refOf, refText } from "./channel/message-ref.js";
 export {
   SlackApiClient,
@@ -28,7 +27,7 @@ export type { SlackPauseApp } from "./support/pause-app.js";
 export type { SlackClock } from "./support/clock.js";
 export type { SlackLogger } from "./support/logger.js";
 export type { SecretSource } from "./support/secret.js";
-export { SlackApiError, SlackConfigError, SlackMessageUnknownError } from "./support/errors.js";
+export { SlackApiError, SlackConfigError } from "./support/errors.js";
 export {
   SLACK_REPLAY_WINDOW_MS,
   SignatureVerdict,

@@ -1,4 +1,5 @@
 import { VirtualClock } from "@agboss/core/testing";
+import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { seconds } from "@agboss/core/units";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startSlackSocketMode, type SlackSocketModeHandle } from "../src/index.js";
@@ -21,10 +22,9 @@ let handles: SlackSocketModeHandle[];
 const start = (): SlackSocketModeHandle => {
   const handle = startSlackSocketMode(app, {
     api: slack.api(clock),
-    clock,
     sockets: sockets.factory,
     channelName: CHANNEL_NAME,
-    logger: { warn: (code) => warned.push(code) },
+    logger: { warn: (code) => warned.push(code), debug: () => undefined },
   });
   handles.push(handle);
   return handle;
@@ -54,7 +54,7 @@ async function up(): Promise<{
 beforeEach(() => {
   clock = new VirtualClock(new Date("2026-01-05T09:00:00.000Z"));
   slack = new FakeSlack();
-  app = new FakeApp();
+  app = new FakeApp(new FakeTransportApp(clock));
   sockets = new FakeSockets();
   warned = [];
   handles = [];
@@ -380,7 +380,7 @@ describe("Socket Mode backoff and hello", () => {
       api: slack.api(clock),
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact) },
+      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
     });
     await settle();
     await clock.advance(seconds(1));
@@ -564,6 +564,49 @@ describe("the platform WebSocket", () => {
   });
 });
 
+describe("Socket Mode takes the application's clock and logger unless it is given its own", () => {
+  it("reconnects on the application's clock and logs a failed connect to the application's Logger", async () => {
+    slack.scripted.set("apps.connections.open", [
+      { status: 200, body: { ok: false, error: "invalid_auth" } },
+    ]);
+    const handle = startSlackSocketMode(app, {
+      api: slack.api(clock),
+      sockets: sockets.factory,
+      channelName: CHANNEL_NAME,
+    });
+    await settle();
+    expect(app.logged).toStrictEqual([
+      {
+        level: "warn",
+        code: "slack.socket-connect-failed",
+        message: "slack.socket-connect-failed attempt=1 reason=SlackApiError",
+        time: clock.now(),
+      },
+    ]);
+    expect(sockets.opened).toHaveLength(0);
+    await clock.advance(seconds(1));
+    await settle();
+    expect(sockets.opened).toHaveLength(1);
+    await handle.stop();
+  });
+
+  it("an application clock that is pinned is overridden by the clock of the options", async () => {
+    const pinned = new VirtualClock(new Date("2020-01-01T00:00:00.000Z"));
+    const pinnedApp = new FakeApp(new FakeTransportApp(pinned));
+    slack.scripted.set("apps.connections.open", [
+      { status: 200, body: { ok: false, error: "invalid_auth" } },
+    ]);
+    const handle = startSlackSocketMode(pinnedApp, {
+      api: slack.api(clock),
+      clock,
+      sockets: sockets.factory,
+    });
+    await settle();
+    expect(pinnedApp.logged[0]?.time).toStrictEqual(clock.now());
+    await handle.stop();
+  });
+});
+
 describe("Socket Mode leaves nothing behind", () => {
   const watched = (): WatchedClock => new WatchedClock(clock);
 
@@ -590,7 +633,7 @@ describe("Socket Mode leaves nothing behind", () => {
       api: slack.api(spy),
       clock: spy,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => reasons.push(fact) },
+      logger: { warn: (_code, fact) => reasons.push(fact), debug: () => undefined },
     });
     await settle();
     await clock.advance(seconds(10));
@@ -614,7 +657,7 @@ describe("Socket Mode leaves nothing behind", () => {
       api: slack.api(clock),
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact) },
+      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
     });
     await settle();
     let stopped = false;

@@ -2,7 +2,7 @@
 
 Slack for [AGBoss](https://agboss.dev) pauses: Block Kit approval cards, signed HTTPS webhooks with replay protection, and Socket Mode that works behind NAT with no inbound port. No Slack SDK: the package uses Node 22's `fetch`, `crypto` and `WebSocket`. npm: `@agboss/slack`.
 
-- `SlackChannel`: the `@Channel` transport. It posts a card with the buttons, keeps it true as the pause moves (closed, expired, extended, reassigned: one `chat.update` per `deliveryId`), and takes the old card's buttons off when a send `replaces` a pause.
+- `SlackChannel`: the `@Channel` transport. It posts a card with the buttons, keeps it true as the pause moves (closed, expired, extended, reassigned: one `chat.update` per `deliveryId`, on any pod, of the card the notice's `externalRef` names), and takes the old card's buttons off when a send `replaces` a pause.
 - `slackWebhookListener(app, options)`: verifies `X-Slack-Signature` (v0 HMAC over the raw bytes, constant time, 5 minute window on the runtime clock), answers `url_verification`, and turns button clicks and threaded replies into `app.resume`.
 - `startSlackSocketMode(app, options)`: the same, over a WebSocket this process opens to Slack (`apps.connections.open`). Envelopes are acknowledged at once; the connection reconnects with backoff and rolls over on `refresh_requested`.
 - `SlackApiClient`: `chat.postMessage`, `chat.update`, `apps.connections.open`; waits out `Retry-After` on the runtime clock; its errors carry Slack's error code, never a token or a body.
@@ -19,7 +19,6 @@ import { minutes } from "@agboss/core/units";
 import {
   SlackApiClient,
   SlackChannel,
-  locatorOfApp,
   slackWebhookListener,
   startSlackSocketMode,
 } from "@agboss/slack";
@@ -30,24 +29,21 @@ const api = new SlackApiClient({
   clock, // the application's runtime clock
 });
 
-let app: AnyTenantApp; // built after the channel, by createApp(...)
-
 @Channel({ name: "refund-slack", target: RefundApproval, ttl: minutes(10) })
 class RefundSlack extends SlackChannel<typeof RefundApproval> {
   constructor() {
-    super({ api, channel: "C0123456789", locate: locatorOfApp(() => app) });
+    super({ api, channel: "C0123456789" });
   }
 }
 
 // HTTPS: mount `handler` on the route Slack posts to, with the raw body and headers.
 const webhook = slackWebhookListener(app, {
   signingSecret: () => process.env.SLACK_SIGNING_SECRET ?? "",
-  clock,
   channelName: "refund-slack",
 });
 
 // or NAT-free: no route, no public URL.
-const socket = startSlackSocketMode(app, { api, clock, channelName: "refund-slack" });
+const socket = startSlackSocketMode(app, { api, channelName: "refund-slack" });
 
 // shutdown: stop listening, let the answers settle, then close the application.
 await socket.stop();
@@ -55,7 +51,9 @@ await webhook.settled();
 await app.close();
 ```
 
-`clock` is the application's runtime clock. The replay window and every wait are read on it, never on the business clock, which tests and evals pin to arbitrary dates.
+`app` is the application (`createApp`, or the contract's `FakeTransportApp` in a test). The listeners take their `clock` and `logger` from it (`app.resolve(Clock)`, `app.resolve(Logger)`) unless the options name their own: the replay window and every wait are read on that clock. In production and under `testWith` it is the runtime's clock; an eval pins the business clock to an arbitrary date, so there pass `clock` (the runtime's) to keep the replay window on real time. The listener logs through the application's `Logger` (fixed codes and short facts, never a token, body or message text). The channel has no application to ask: its `logger` option defaults to silent.
+
+A notice finds its card from `event.externalRef` (what `send` returned, `<channelId>:<messageTs>`), so any pod can edit it. A pause with no ref, or one that is not a card, is told to nobody: the notice edits nothing, and the channel says so at debug level (`slack.notice-without-card`). A send that `replaces` a pause takes the old card's buttons off only when this pod sent it; another pod's old card is edited by that pause's own `onPauseClosed`.
 
 External tasks with their own answers pass `buttons` (each button names its `decision` on the server's side) to the channel and to both listeners.
 
@@ -70,7 +68,7 @@ External tasks with their own answers pass `buttons` (each button names its `dec
 ## Limits
 
 - Slack has no idempotency key for `chat.postMessage`: a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
-- The dedupe memory of notices and payloads is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
+- The dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
 - A Socket Mode envelope is acknowledged before its answer is applied, as Slack advises; an answer that then fails for a transient reason is logged (`slack.dispatch-failed`) and not redelivered.
 
 ## Development

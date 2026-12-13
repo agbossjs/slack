@@ -17,6 +17,7 @@ export interface SlackInboundOptions {
    * absent: found by `listPauses({ allTenants: true, pauseId })`.
    */
   readonly resolveTenantId?: (pauseId: string) => string | undefined | Promise<string | undefined>;
+  /** Where a payload set aside is reported; default the application's `Logger` (`app.resolve(Logger)`). */
   readonly logger?: SlackLogger;
   /** How many payloads are remembered in this process for retry deduplication; default 2048. */
   readonly memory?: number;
