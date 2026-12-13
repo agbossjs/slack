@@ -1,8 +1,14 @@
 import { VirtualClock } from "@agboss/core/testing";
 import { minutes, seconds } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
-import { PauseError } from "@agboss/core";
-import { slackWebhookListener, type SlackWebhookListener, type SlackLogger } from "../src/index.js";
+import { Logger, PauseError } from "@agboss/core";
+import { FakeTransportApp } from "@agboss/core/testing/contracts";
+import {
+  slackWebhookListener,
+  type SlackPauseApp,
+  type SlackWebhookListener,
+  type SlackLogger,
+} from "../src/index.js";
 import { CHANNEL_NAME, FakeApp, OTHER_PAUSE, PAUSE, TENANT } from "./support/fake-app.js";
 import { settle } from "./support/fake-socket.js";
 import {
@@ -26,10 +32,10 @@ const click = (options?: ClickOptions, extra: Record<string, string> = {}) =>
 function build(extra: Partial<Parameters<typeof slackWebhookListener>[1]> = {}): void {
   const logger: SlackLogger = {
     warn: (code, facts) => logged.push(`${code} ${JSON.stringify(facts ?? {})}`),
+    debug: () => undefined,
   };
   listener = slackWebhookListener(app, {
     signingSecret: SIGNING_SECRET,
-    clock,
     channelName: CHANNEL_NAME,
     logger,
     ...extra,
@@ -38,7 +44,7 @@ function build(extra: Partial<Parameters<typeof slackWebhookListener>[1]> = {}):
 
 beforeEach(() => {
   clock = new VirtualClock(new Date("2026-01-05T09:00:00.000Z"));
-  app = new FakeApp();
+  app = new FakeApp(new FakeTransportApp(clock));
   logged = [];
   build();
 });
@@ -276,9 +282,12 @@ describe("a button click", () => {
     expect(app.seen).toHaveLength(1);
   });
 
-  it("is not fooled by a pinned business clock: it reads only the clock it was given", async () => {
+  it("reads the application's clock unless it is given one: a pinned business clock refuses, the runtime clock named in options answers", async () => {
     const pinned = new VirtualClock(new Date("2020-01-01T00:00:00.000Z"));
-    expect(pinned.now().getTime()).not.toBe(clock.now().getTime());
+    app = new FakeApp(new FakeTransportApp(pinned));
+    build();
+    expect((await listener.handler(click())).status).toBe(401);
+    build({ clock });
     expect((await listener.handler(click())).status).toBe(200);
   });
 });
@@ -441,6 +450,40 @@ describe("what the core may refuse after the listing", () => {
 });
 
 describe("what the listener logs and leaves behind", () => {
+  it("writes to the application's Logger unless it is given one: the code and its facts, stamped by the clock, no secret or body", async () => {
+    const own = slackWebhookListener(app, {
+      signingSecret: SIGNING_SECRET,
+      channelName: CHANNEL_NAME,
+    });
+    await own.handler({ ...click(), body: "tampered-body-text" });
+    expect(app.logged).toStrictEqual([
+      {
+        level: "warn",
+        code: "slack.webhook-rejected",
+        message: "slack.webhook-rejected verdict=mismatch",
+        time: clock.now(),
+      },
+    ]);
+    expect(JSON.stringify(app.logged)).not.toContain("tampered-body-text");
+    expect(JSON.stringify(app.logged)).not.toContain(SIGNING_SECRET);
+  });
+
+  it("is never failed by a Logger that throws: the request is still refused with 401", async () => {
+    class Broken extends Logger {
+      write(): void {
+        throw new Error("log sink down");
+      }
+    }
+    const broken: SlackPauseApp = {
+      resume: (request, options) => app.resume(request, options),
+      listPauses: (query) => app.listPauses(query),
+      resolve: <T>(token: abstract new (...args: never[]) => T): T =>
+        token === (Logger as unknown) ? (new Broken() as T) : app.resolve(token),
+    };
+    const quiet = slackWebhookListener(broken, { signingSecret: SIGNING_SECRET });
+    expect((await quiet.handler({ ...click(), body: "tampered" })).status).toBe(401);
+  });
+
   it("logs a rejected request by its verdict only, and a failed one by its error class only", async () => {
     await listener.handler({ ...click(), body: "tampered" });
     build({ signingSecret: () => Promise.reject(new TypeError("vault says: hunter2")) });

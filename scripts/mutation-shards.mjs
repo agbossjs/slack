@@ -18,7 +18,12 @@ export const SHARDS = {
   // what a click or a reply may answer: payload reading, binding to the pause, retry deduplication
   dispatch: {
     timeoutMS: 15_000,
-    mutate: ["src/dispatch/*.ts", "src/support/once-ledger.ts", "src/webhook/*.ts"],
+    mutate: [
+      "src/dispatch/*.ts",
+      "src/support/once-ledger.ts",
+      "src/support/services.ts",
+      "src/webhook/*.ts",
+    ],
     tests: [
       WEBHOOK,
       SOCKET,

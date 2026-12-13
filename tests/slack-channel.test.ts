@@ -1,14 +1,14 @@
 import { PauseClosedReason } from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
-import { SlackChannel, locatorOfApp, type SlackLogger } from "../src/index.js";
-import { FakeApp, PAUSE, OTHER_PAUSE } from "./support/fake-app.js";
+import { SlackChannel, type SlackLogger } from "../src/index.js";
+import { PAUSE, OTHER_PAUSE } from "./support/fake-app.js";
 import { BOT_TOKEN, FakeSlack, actionsOf } from "./support/fake-slack.js";
 
 let slack: FakeSlack;
-let app: FakeApp;
 let channel: SlackChannel;
 let warned: string[];
+let debugged: string[];
 
 const ASK = {
   pauseId: PAUSE,
@@ -20,22 +20,41 @@ const ASK = {
 
 beforeEach(() => {
   slack = new FakeSlack();
-  app = new FakeApp();
   warned = [];
-  const logger: SlackLogger = { warn: (code) => warned.push(code) };
+  debugged = [];
+  const logger: SlackLogger = {
+    warn: (code) => warned.push(code),
+    debug: (code) => debugged.push(code),
+  };
   channel = new SlackChannel({
     api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
     channel: "C100",
-    locate: locatorOfApp(() => app),
     logger,
   });
 });
 
+/** A notice as the core tells it: with the externalRef `send` returned. */
 const notice = (deliveryId: string, pauseId = PAUSE) => ({
   pauseId,
   deliveryId,
+  externalRef: "C100:111.222",
   input: { amount: 10 },
 });
+
+/** A notice of a pause whose `send` returned no ref: the event carries none. */
+const refless = (deliveryId: string) => ({
+  pauseId: PAUSE,
+  deliveryId,
+  input: { amount: 10 },
+});
+
+/** A second pod of the channel: the same Slack, none of the first one's memory. */
+const anotherPod = (options: { logger?: SlackLogger } = {}): SlackChannel =>
+  new SlackChannel({
+    api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
+    channel: "C100",
+    ...options,
+  });
 
 describe("send", () => {
   it("posts a Block Kit card with the buttons, and the externalRef is <channelId>:<messageTs>", async () => {
@@ -202,38 +221,58 @@ describe("lifecycle notices", () => {
     expect(slack.callsTo("chat.update")).toHaveLength(2);
   });
 
-  it("finds the message by the pause's externalRef when another pod posted it", async () => {
-    const other = new SlackChannel({
-      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
-      channel: "C100",
-      locate: locatorOfApp(() => app),
-    });
-    await other.onPauseClosed({
+  it("another pod, with none of the sender's memory, edits the card the event's externalRef names", async () => {
+    await anotherPod().onPauseClosed({
       ...notice("p1"),
       reason: PauseClosedReason.Answered,
       closedAt: new Date(),
     } as never);
     expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C100", ts: "111.222" });
-    expect(app.queries.at(-1)).toMatchObject({
-      allTenants: true,
-      pauseId: PAUSE,
-      includePauseIds: true,
-    });
   });
 
-  it("raises when the pause's message is unknown, so the core redelivers", async () => {
-    const other = new SlackChannel({
-      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
-      channel: "C100",
-      locate: () => Promise.resolve(undefined),
-    });
-    await expect(
-      other.onPauseClosed({
-        ...notice("u1"),
-        reason: PauseClosedReason.Answered,
-        closedAt: new Date(),
-      } as never),
-    ).rejects.toThrow(/Slack message is unknown/);
+  it("edits the card the event names, whichever card this pod sent for the pause", async () => {
+    await channel.onPauseClosed({
+      ...notice("p2"),
+      externalRef: "C200:5.5",
+      reason: PauseClosedReason.Answered,
+      closedAt: new Date(),
+    } as never);
+    expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C200", ts: "5.5" });
+  });
+
+  it.each([
+    ["a notice with no externalRef", refless("u1")],
+    ["a notice whose externalRef is not a card", { ...refless("u2"), externalRef: "nope" }],
+    ["a notice whose externalRef has no message", { ...refless("u3"), externalRef: "C100:" }],
+  ])("%s edits nothing, guesses no card and says so at debug level", async (_name, event) => {
+    await channel.onPauseClosed({
+      ...event,
+      reason: PauseClosedReason.Answered,
+      closedAt: new Date(),
+    } as never);
+    await anotherPod({
+      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
+    }).onPauseExpiring({
+      ...event,
+      expiresAt: new Date(),
+    } as never);
+    expect(slack.callsTo("chat.update")).toStrictEqual([]);
+    expect(debugged).toStrictEqual(["slack.notice-without-card", "slack.notice-without-card"]);
+    expect(warned).toStrictEqual([]);
+  });
+
+  it("a notice without a card does not use up its deliveryId: the redelivery with the ref edits", async () => {
+    await channel.onPauseClosed({
+      ...refless("same"),
+      reason: PauseClosedReason.Answered,
+      closedAt: new Date(),
+    } as never);
+    await channel.onPauseClosed({
+      ...notice("same"),
+      reason: PauseClosedReason.Answered,
+      closedAt: new Date(),
+    } as never);
+    expect(slack.callsTo("chat.update")).toHaveLength(1);
   });
 });
 
@@ -257,7 +296,6 @@ describe("the card of a send", () => {
     const taskChannel = new SlackChannel({
       api: task.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
-      locate: () => Promise.resolve(undefined),
     });
     await taskChannel.send({ pauseId: PAUSE, input: { a: 1 }, trail: [] } as never);
     expect(sentBody(task).text).toBe("A task is waiting for your answer");
@@ -266,7 +304,6 @@ describe("the card of a send", () => {
     const customChannel = new SlackChannel({
       api: custom.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
-      locate: () => Promise.resolve(undefined),
       title: (context) => {
         seen.push(context);
         return "Mine";
@@ -287,7 +324,6 @@ describe("the card of a send", () => {
         picks.push(ask.assignees);
         return "C_PICKED";
       },
-      locate: () => Promise.resolve(undefined),
     });
     await fn.send({ ...ASK } as never);
     expect(slack.calls[0]?.body.channel).toBe("C_PICKED");
@@ -307,7 +343,6 @@ describe("the card of a send", () => {
     const own = new SlackChannel({
       api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
-      locate: () => Promise.resolve(undefined),
       buttons: [{ actionId: "ship", label: "Ship it", decision: { ok: true } }],
     });
     await own.send(ASK as never);
@@ -355,36 +390,15 @@ describe("notice cards", () => {
     expect(body.text).toBe("Approval needed: refund");
   });
 
-  it("a reassignment without an externalRef finds the message through the locator", async () => {
+  it("a reassignment without an externalRef edits nothing", async () => {
     await channel.onPauseReassigned({
-      ...notice("g2"),
+      ...refless("g2"),
       previousTarget: "a",
       previousChannel: "b",
       channel: "c",
     } as never);
-    expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C100", ts: "111.222" });
-    expect(JSON.stringify(update(0))).not.toContain("For:");
-  });
-
-  it("a reassignment's externalRef is used before anything is looked up", async () => {
-    const asked: string[] = [];
-    const other = new SlackChannel({
-      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
-      channel: "C100",
-      locate: (id) => {
-        asked.push(id);
-        return Promise.resolve(undefined);
-      },
-    });
-    await other.onPauseReassigned({
-      ...notice("g3"),
-      externalRef: "C200:5.5",
-      previousTarget: "a",
-      previousChannel: "b",
-      channel: "c",
-    } as never);
-    expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C200", ts: "5.5" });
-    expect(asked).toStrictEqual([]);
+    expect(slack.callsTo("chat.update")).toStrictEqual([]);
+    expect(debugged).toStrictEqual(["slack.notice-without-card"]);
   });
 
   it("a closed card carries the tool and its final status, with no buttons", async () => {
@@ -445,127 +459,88 @@ describe("replacing a card", () => {
     expect(body.blocks[2]?.elements?.[0]?.text).toBe("Reassigned: a newer card replaces this one");
   });
 
-  it("when the old card cannot be found nothing is edited and the send still succeeds", async () => {
-    const lost = new SlackChannel({
-      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
-      channel: "C100",
-      locate: () => Promise.resolve(undefined),
-      logger: { warn: (code) => warned.push(code) },
-    });
-    const outcome = await lost.send({ ...ASK, replaces: { pauseId: OTHER_PAUSE } } as never);
+  it("when this pod did not send the old card nothing is edited, the send still succeeds, and the old pause's own notice edits it", async () => {
+    const outcome = await channel.send({ ...ASK, replaces: { pauseId: OTHER_PAUSE } } as never);
     expect(outcome).toMatchObject({ kind: "await-reply" });
     expect(slack.callsTo("chat.update")).toStrictEqual([]);
+    expect(debugged).toStrictEqual(["slack.replace-without-card"]);
     expect(warned).toStrictEqual([]);
-  });
-
-  it("finds an old card another pod posted through the locator", async () => {
-    const other = new FakeApp();
-    const pod = new SlackChannel({
-      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
-      channel: "C100",
-      locate: locatorOfApp(() => other),
-    });
-    await pod.send({ ...ASK, pauseId: OTHER_PAUSE, replaces: { pauseId: PAUSE } } as never);
-    expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C100", ts: "111.222" });
+    await channel.onPauseClosed({
+      ...notice("old", OTHER_PAUSE),
+      externalRef: "C100:333.444",
+      reason: PauseClosedReason.Reassigned,
+      closedAt: new Date(),
+    } as never);
+    expect(slack.callsTo("chat.update")[0]?.body).toMatchObject({ channel: "C100", ts: "333.444" });
   });
 });
 
 describe("what a channel remembers", () => {
-  function remembering(memory: number, asked: string[]): SlackChannel {
+  function remembering(memory: number): SlackChannel {
     return new SlackChannel({
       api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
       memory,
-      locate: (id) => {
-        asked.push(id);
-        return Promise.resolve({ channel: "C100", ts: "9.9" });
-      },
+      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
     });
   }
-  const closed = (id: string, pauseId: string) =>
-    ({
-      pauseId,
-      deliveryId: id,
-      input: {},
-      reason: PauseClosedReason.Answered,
-      closedAt: new Date(),
-    }) as never;
+  const replacing = (pod: SlackChannel, pauseId: string) =>
+    pod.send({ ...ASK, pauseId: "new", replaces: { pauseId } } as never);
 
-  it("keeps the newest `memory` messages and asks the locator for older ones", async () => {
-    const asked: string[] = [];
-    const small = remembering(2, asked);
-    for (const id of ["p1", "p2", "p3"]) await small.send({ ...ASK, pauseId: id } as never);
-    await small.onPauseClosed(closed("d-p2", "p2"));
-    await small.onPauseClosed(closed("d-p3", "p3"));
-    expect(asked).toStrictEqual([]);
-    await small.onPauseClosed(closed("d-p1", "p1"));
-    expect(asked).toStrictEqual(["p1"]);
+  it("keeps the newest `memory` sent cards", async () => {
+    const small = remembering(2);
+    for (const id of ["p1", "p2", "p3"]) {
+      slack.nextTs = `${id}.1`;
+      await small.send({ ...ASK, pauseId: id } as never);
+    }
+    await replacing(small, "p2");
+    await replacing(small, "p3");
+    expect(slack.callsTo("chat.update").map((call) => call.body.ts)).toStrictEqual([
+      "p2.1",
+      "p3.1",
+    ]);
+    expect(debugged).toStrictEqual([]);
   });
 
-  it("keeps exactly `memory` messages without evicting any", async () => {
-    const asked: string[] = [];
-    const small = remembering(2, asked);
+  it("forgets the oldest card once `memory` is exceeded", async () => {
+    const small = remembering(2);
+    for (const id of ["p1", "p2", "p3"]) await small.send({ ...ASK, pauseId: id } as never);
+    await replacing(small, "p1");
+    expect(slack.callsTo("chat.update")).toStrictEqual([]);
+    expect(debugged).toStrictEqual(["slack.replace-without-card"]);
+  });
+
+  it("keeps exactly `memory` cards without evicting any", async () => {
+    const small = remembering(2);
     for (const id of ["p1", "p2"]) await small.send({ ...ASK, pauseId: id } as never);
-    await small.onPauseClosed(closed("d1", "p1"));
-    await small.onPauseClosed(closed("d2", "p2"));
-    expect(asked).toStrictEqual([]);
+    await replacing(small, "p1");
+    expect(slack.callsTo("chat.update")).toHaveLength(1);
+    expect(debugged).toStrictEqual([]);
   });
 
   it("remembers by default far more than a handful", async () => {
-    const asked: string[] = [];
-    const big = remembering(2048, asked);
-    for (let i = 0; i < 50; i += 1) await big.send({ ...ASK, pauseId: `p${String(i)}` } as never);
-    await big.onPauseClosed(closed("dd", "p0"));
-    expect(asked).toStrictEqual([]);
-  });
-});
-
-describe("locatorOfApp", () => {
-  const listing = (items: { pauseId?: string; externalRef?: string }[]) => {
-    const queries: unknown[] = [];
-    const app = {
-      resume: () => Promise.resolve({}),
-      listPauses: (query: unknown) => {
-        queries.push(query);
-        return Promise.resolve({ items });
-      },
-    };
-    return { app, queries };
-  };
-
-  it("asks for the pause by id, in every tenant and every state, and parses its externalRef", async () => {
-    const { app, queries } = listing([
-      { pauseId: "other", externalRef: "C9:9.9" },
-      { pauseId: PAUSE, externalRef: "C100:1.5" },
-    ]);
-    expect(await locatorOfApp(() => app as never)(PAUSE)).toStrictEqual({
+    const big = new SlackChannel({
+      api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
-      ts: "1.5",
     });
-    expect(queries).toStrictEqual([
-      {
-        allTenants: true,
-        pauseId: PAUSE,
-        includePauseIds: true,
-        status: ["pending", "resolved", "taken", "cancelled"],
-      },
-    ]);
+    for (let i = 0; i < 50; i += 1) await big.send({ ...ASK, pauseId: `p${String(i)}` } as never);
+    await replacing(big, "p0");
+    expect(slack.callsTo("chat.update")).toHaveLength(1);
   });
 
-  it("finds nothing for a pause that is absent, has no externalRef, or whose ref is not one", async () => {
-    expect(await locatorOfApp(() => listing([]).app as never)(PAUSE)).toBeUndefined();
-    expect(
-      await locatorOfApp(() => listing([{ pauseId: "other", externalRef: "C1:1.1" }]).app as never)(
-        PAUSE,
-      ),
-    ).toBeUndefined();
-    expect(
-      await locatorOfApp(() => listing([{ pauseId: PAUSE }]).app as never)(PAUSE),
-    ).toBeUndefined();
-    expect(
-      await locatorOfApp(() => listing([{ pauseId: PAUSE, externalRef: "nope" }]).app as never)(
-        PAUSE,
-      ),
-    ).toBeUndefined();
+  it("bounds the notices it has applied too: an old deliveryId is applied again once forgotten", async () => {
+    const small = remembering(1);
+    const closed = (deliveryId: string) =>
+      ({
+        ...notice(deliveryId),
+        reason: PauseClosedReason.Answered,
+        closedAt: new Date(),
+      }) as never;
+    await small.onPauseClosed(closed("a"));
+    await small.onPauseClosed(closed("a"));
+    expect(slack.callsTo("chat.update")).toHaveLength(1);
+    await small.onPauseClosed(closed("b"));
+    await small.onPauseClosed(closed("a"));
+    expect(slack.callsTo("chat.update")).toHaveLength(3);
   });
 });

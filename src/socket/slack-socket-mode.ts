@@ -2,16 +2,16 @@ import type { SlackApiClient } from "../client/slack-api.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
 import { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
 import type { SlackClock } from "../support/clock.js";
-import { SILENT_LOGGER } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
+import { servicesOf } from "../support/services.js";
 import { platformWebSocket, type WebSocketFactory } from "./slack-websocket.js";
 import { SocketSupervisor } from "./socket-supervisor.js";
 
 export interface SlackSocketModeOptions extends SlackInboundOptions {
   /** A client built with the `xapp-…` `appToken` (`connections:write`). */
   readonly api: SlackApiClient;
-  /** The application's runtime clock: reconnect backoff and the hello timeout are on it. */
-  readonly clock: SlackClock;
+  /** Reconnect backoff and the hello timeout are on it; default the application's own (`app.resolve(Clock)`). */
+  readonly clock?: SlackClock;
   /** A WebSocket of your own (a test's fake); default Node's global one. */
   readonly sockets?: WebSocketFactory;
 }
@@ -31,12 +31,13 @@ export function startSlackSocketMode(
   app: SlackPauseApp,
   options: SlackSocketModeOptions,
 ): SlackSocketModeHandle {
+  const { clock, logger } = servicesOf(app, options);
   const supervisor = new SocketSupervisor({
     api: options.api,
-    dispatcher: new SlackDispatcher(app, options),
-    clock: options.clock,
+    dispatcher: new SlackDispatcher(app, options, logger),
+    clock,
     sockets: options.sockets ?? platformWebSocket,
-    logger: options.logger ?? SILENT_LOGGER,
+    logger,
   });
   supervisor.start();
   return { stop: () => supervisor.stop() };

@@ -1,78 +1,71 @@
 import type { PauseActor } from "@agboss/core";
 import {
+  TRANSPORT_PAUSE,
+  TransportDelivery,
   TransportUser,
   channelTransportContract,
   type ChannelTransportApp,
   type ChannelTransportHarness,
   type TransportAnswer,
+  type TransportChannel,
 } from "@agboss/core/testing/contracts";
 import type { VirtualClock } from "@agboss/core/testing";
 import { minutes } from "@agboss/core/units";
-import {
-  SlackChannel,
-  slackWebhookListener,
-  startSlackSocketMode,
-  type SlackPauseApp,
-} from "../src/index.js";
-import { CHANNEL_NAME } from "./support/fake-app.js";
+import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
 
-const PAUSE_TS: Record<string, string> = {
-  "0123456789abcdef0123456789abcdef": "111.222",
-  fedcba9876543210fedcba9876543210: "333.444",
-};
-const tsOf = (pauseId: string): string => PAUSE_TS[pauseId] ?? "999.999";
+/** The `@Channel` name the contract's pause is listed with. */
+const CONTRACT_CHANNEL_NAME = "refund-approval-channel";
+/** The pause a send of the contract replaces: its card is posted first, so this pod holds it. */
+const REPLACED_PAUSE = "fedcba9876543210fedcba9876543210";
+const CARD = { channel: "C100", ts: "111.222" };
+const REPLACED_CARD = { channel: "C100", ts: "333.444" };
+/** Where an off-card answer arrives: another channel's message, however well it is signed. */
+const ELSEWHERE = { channel: "C999", ts: "111.222" };
 
 const ACTORS: Record<TransportUser, PauseActor> = {
   [TransportUser.Authorized]: { id: "U0AUTH", orgId: "T_ACME" },
   [TransportUser.Unauthorized]: { id: "U0DENIED", orgId: "T_ACME" },
 };
 
-/** The contract's listing, as a pause the Slack channel sent: its card's externalRef and its channel's name. */
-function sentThroughSlack(app: ChannelTransportApp): SlackPauseApp {
-  return {
-    resume: (request, options) => app.resume(request, options),
-    listPauses: async (query) => {
-      const page = await app.listPauses(query);
-      return {
-        ...page,
-        items: page.items.map((one) => ({
-          ...one,
-          channel: CHANNEL_NAME,
-          externalRef: `C100:${tsOf(one.pauseId ?? "")}`,
-        })),
-      };
-    },
-  };
-}
+const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED_CARD.ts : CARD.ts);
 
-function slackHarness(app: ChannelTransportApp, clock: VirtualClock): ChannelTransportHarness {
+const ASK = { input: { amount: 10 }, trail: [] };
+
+async function slackHarness(
+  app: ChannelTransportApp,
+  clock: VirtualClock,
+): Promise<ChannelTransportHarness> {
   const slack = new FakeSlack();
   const api = slack.api(clock);
-  const pauses = sentThroughSlack(app);
-  const channel = new SlackChannel({
-    api,
-    channel: "C100",
-    locate: (pauseId) => Promise.resolve({ channel: "C100", ts: tsOf(pauseId) }),
-  });
-  const listener = slackWebhookListener(pauses, {
+  const podOf = (): TransportChannel => new SlackChannel({ api, channel: CARD.channel });
+  const channel = podOf();
+  slack.nextTs = REPLACED_CARD.ts;
+  await channel.send({ ...ASK, pauseId: REPLACED_PAUSE });
+  slack.nextTs = CARD.ts;
+  const sent = await channel.send({ ...ASK, pauseId: TRANSPORT_PAUSE });
+  const listener = slackWebhookListener(app, {
+    channelName: CONTRACT_CHANNEL_NAME,
     signingSecret: SIGNING_SECRET,
-    clock,
-    channelName: CHANNEL_NAME,
   });
-  const answerPayload = (answer: TransportAnswer, nonce: string) =>
-    clickPayload({
+  const answerPayload = (answer: TransportAnswer, nonce: string) => {
+    const card = answer.delivery === TransportDelivery.OffCard ? ELSEWHERE : CARD;
+    return clickPayload({
       pauseId: answer.pauseId,
       actionId: answer.approve ? "agboss_approve" : "agboss_reject",
       userId: ACTORS[answer.user].id,
-      ts: tsOf(answer.pauseId),
+      channel: card.channel,
+      ts: card.ts,
       triggerId: nonce,
     });
+  };
   let nonce = 0;
   return {
     channel,
+    externalRef: String(Reflect.get(sent as object, "externalRef")),
+    anotherPod: podOf,
     actorOf: (user) => ACTORS[user],
     webhookRequest: (answer) => {
       nonce += 1;
@@ -86,11 +79,10 @@ function slackHarness(app: ChannelTransportApp, clock: VirtualClock): ChannelTra
     natFree: async (answer) => {
       const sockets = new FakeSockets();
       nonce += 1;
-      const handle = startSlackSocketMode(pauses, {
+      const handle = startSlackSocketMode(app, {
         api,
-        clock,
         sockets: sockets.factory,
-        channelName: CHANNEL_NAME,
+        channelName: CONTRACT_CHANNEL_NAME,
       });
       await settle();
       sockets.opened[0]?.hello();

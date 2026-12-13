@@ -3,9 +3,10 @@ import type { SlackClock } from "../support/clock.js";
 import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
 import { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
-import { SILENT_LOGGER, errorName } from "../support/logger.js";
+import { errorName } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import { resolveSecret, type SecretSource } from "../support/secret.js";
+import { servicesOf } from "../support/services.js";
 import { SignatureVerdict, verifySlackSignature } from "../signing/slack-signature.js";
 import {
   headerOf,
@@ -19,11 +20,11 @@ export type { SlackWebhookRequest, SlackWebhookResponse } from "./webhook-reques
 export interface SlackWebhookOptions extends SlackInboundOptions {
   /** The Slack app's signing secret (`Basic Information`): never logged. */
   readonly signingSecret: SecretSource;
-  /** The application's runtime clock: the replay window is read on it. */
-  readonly clock: SlackClock;
-  /** How long a request waits for `app.resume` before it is acknowledged anyway; default 2.5 s (Slack gives 3 s). */
+  /** The replay window is read on it; default the application's own (`app.resolve(Clock)`): pin it to the runtime clock in an eval. */
+  readonly clock?: SlackClock;
   /** The largest body accepted, in bytes, checked before anything is read of it; default 1 MiB (413). The route should cap the read too. */
   readonly maxBodyBytes?: number;
+  /** How long a request waits for `app.resume` before it is acknowledged anyway; default 2.5 s (Slack gives 3 s). */
   readonly ackWithin?: ReturnType<typeof seconds>;
 }
 
@@ -57,8 +58,8 @@ export function slackWebhookListener(
   app: SlackPauseApp,
   options: SlackWebhookOptions,
 ): SlackWebhookListener {
-  const dispatcher = new SlackDispatcher(app, options);
-  const logger = options.logger ?? SILENT_LOGGER;
+  const { clock, logger } = servicesOf(app, options);
+  const dispatcher = new SlackDispatcher(app, options, logger);
   const maxBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const answer = async (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
     if (Buffer.byteLength(request.body) > maxBytes) return { status: 413 };
@@ -68,7 +69,7 @@ export function slackWebhookListener(
       timestamp: headerOf(request, "x-slack-request-timestamp"),
       signature: headerOf(request, "x-slack-signature"),
       rawBody: request.body,
-      now: options.clock.now(),
+      now: clock.now(),
     });
     if (verdict !== SignatureVerdict.Valid) {
       logger.warn("slack.webhook-rejected", { verdict });
@@ -78,7 +79,7 @@ export function slackWebhookListener(
     if (read.kind === "challenge")
       return { status: 200, body: read.challenge, contentType: "text/plain" };
     if (read.kind === "unreadable") return { status: 400 };
-    const outcome = await within(dispatcher.dispatch(read.inbound), options);
+    const outcome = await within(dispatcher.dispatch(read.inbound), clock, options);
     return { status: STATUS[outcome] };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
@@ -95,10 +96,11 @@ export function slackWebhookListener(
 /** The outcome of `work`, or `Resumed` once the ack budget has passed: the answer goes on in the background. */
 async function within(
   work: Promise<DispatchOutcome>,
+  clock: SlackClock,
   options: SlackWebhookOptions,
 ): Promise<DispatchOutcome> {
   const stop = new AbortController();
-  const budget = options.clock
+  const budget = clock
     .sleep(options.ackWithin ?? DEFAULT_ACK, stop.signal)
     .then(() => DispatchOutcome.Resumed);
   try {

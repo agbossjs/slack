@@ -1,8 +1,9 @@
 import { AllowInProcessState, PauseError, PauseStatus, type ResumeRequest } from "@agboss/core";
 import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
-import { SILENT_LOGGER, errorName } from "../support/logger.js";
+import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
+import type { SlackLogger } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
@@ -35,12 +36,14 @@ function outcomeOfRefusal(error: unknown): DispatchOutcome | undefined {
 export class SlackDispatcher {
   readonly #app: SlackPauseApp;
   readonly #options: SlackInboundOptions;
+  readonly #logger: SlackLogger;
   readonly #seen: OnceLedger<DispatchOutcome>;
   readonly #inFlight = new Set<Promise<unknown>>();
 
-  constructor(app: SlackPauseApp, options: SlackInboundOptions) {
+  constructor(app: SlackPauseApp, options: SlackInboundOptions, logger: SlackLogger) {
     this.#app = app;
     this.#options = options;
+    this.#logger = logger;
     this.#seen = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
   }
 
@@ -51,7 +54,7 @@ export class SlackDispatcher {
     const work = this.#seen
       .run(inbound.key, () => this.#handle(inbound), isSettled)
       .catch((error: unknown) => {
-        (this.#options.logger ?? SILENT_LOGGER).warn("slack.dispatch-failed", {
+        this.#logger.warn("slack.dispatch-failed", {
           error: errorName(error),
         });
         return DispatchOutcome.Failed;

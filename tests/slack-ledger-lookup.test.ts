@@ -1,4 +1,5 @@
 import { PauseStatus, type ListedPause, type PausesQuery } from "@agboss/core";
+import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { describe, expect, it } from "vitest";
 import { DispatchOutcome, isSettled } from "../src/dispatch/dispatch-outcome.js";
 import { findByExternalRef, findByPauseId } from "../src/dispatch/pause-lookup.js";
@@ -68,8 +69,10 @@ function listing(items: Partial<ListedPause>[]): { app: SlackPauseApp; queries: 
   const [base] = new FakeApp().pauses;
   if (base === undefined) throw new Error("no base pause");
   const queries: PausesQuery[] = [];
+  const services = new FakeTransportApp();
   const app: SlackPauseApp = {
     resume: () => Promise.resolve({}),
+    resolve: (token) => services.resolve(token),
     listPauses: (query) => {
       queries.push(query ?? {});
       return Promise.resolve({ items: items.map((one) => ({ ...base, ...one })) });

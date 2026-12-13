@@ -13,10 +13,8 @@ import {
 import { pauseCard, type Card, type CardContext } from "../blocks/pause-card.js";
 import { APPROVAL_BUTTONS, type SlackButton } from "../blocks/slack-button.js";
 import type { SlackApiClient, SlackMessageRef } from "../client/slack-api.js";
-import { SlackMessageUnknownError } from "../support/errors.js";
 import { SILENT_LOGGER, type SlackLogger } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
-import type { MessageLocator } from "./message-index.js";
 import { refOf, refText } from "./message-ref.js";
 import { closedStatus, deadlineStatus, expiringStatus } from "./notice-status.js";
 
@@ -24,12 +22,11 @@ export interface SlackChannelOptions {
   readonly api: SlackApiClient;
   /** The Slack channel (or user) id cards are posted to. */
   readonly channel: string | ((ask: { readonly assignees?: readonly string[] }) => string);
-  /** How a pause's message is found when it was posted by another instance: `locatorOfApp(() => app)`. */
-  readonly locate: MessageLocator;
   /** Default Approve / Reject (`ApprovalDecision`); an `@ExternalTask` lists its own answers. */
   readonly buttons?: readonly SlackButton[];
   /** The card's title from what the pause asks; default names the tool, or says a task is waiting. */
   readonly title?: (context: CardContext) => string;
+  /** Where the channel says what it set aside (a notice with no card to edit); default: nowhere. */
   readonly logger?: SlackLogger;
   /** How many deliveries and messages are remembered in this process; default 2048. */
   readonly memory?: number;
@@ -40,6 +37,8 @@ const DEFAULT_MEMORY = 2048;
 /** What a notice names of a pause. */
 interface Notice {
   readonly pauseId: string;
+  /** What `send` returned for the pause (`<channelId>:<messageTs>`): absent when it returned none. */
+  readonly externalRef?: string;
   readonly deliveryId: string;
   readonly input: unknown;
   readonly toolCall?: CardContext["toolCall"];
@@ -59,54 +58,58 @@ const defaultTitle = (view: CardContext): string =>
 
 /**
  * The Slack side of a pause: posts its Block Kit card, and keeps the card true as the pause moves —
- * every lifecycle notice edits the message once per `deliveryId`. Put `@Channel({ target, … })` on a
+ * every lifecycle notice edits the message its `externalRef` names, once per `deliveryId`, on any pod. Put `@Channel({ target, … })` on a
  * subclass; clicks and replies come back through `slackWebhookListener` or `startSlackSocketMode`.
  */
 @AllowInProcessState({
-  reason: "Bounded per-pod deliveryId notice-dedupe cache and sent-message memory",
+  reason:
+    "Bounded per-pod deliveryId notice-dedupe cache and sent-message memory (a retried send, a replaced card)",
 })
 export class SlackChannel<TTarget = never> {
   readonly #options: SlackChannelOptions;
   readonly #deliveries: OnceLedger<void>;
   readonly #sent = new Map<string, SlackMessageRef>();
+  readonly #logger: SlackLogger;
 
   constructor(options: SlackChannelOptions) {
     this.#options = options;
     this.#deliveries = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
+    this.#logger = options.logger ?? SILENT_LOGGER;
   }
 
   async send(ask: ChannelAsk<TTarget>): Promise<Outcome<TTarget>> {
     const known = this.#sent.get(ask.pauseId);
+    // the old card is taken from memory before the new one is remembered: it may be the oldest one held
+    const old = ask.replaces === undefined ? undefined : this.#sent.get(ask.replaces.pauseId);
     const ref = known ?? (await this.#post(ask));
-    if (ask.replaces !== undefined) await this.#takeButtonsOff(ask.replaces.pauseId, ask);
+    if (ask.replaces !== undefined) await this.#takeButtonsOff(ask.replaces.pauseId, old, ask);
     return ChannelOutcome.awaitReply({ externalRef: refText(ref) });
   }
 
   async onPauseClosed(event: ChannelPauseClosedEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, {
+    await this.#refresh(event, {
       open: false,
       status: closedStatus(event.reason, event.actor),
     });
   }
 
   async onPauseAnswerNotTaken(event: ChannelPauseAnswerNotTakenEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, {
+    await this.#refresh(event, {
       open: false,
       status: "Answer not taken: the run ended first",
     });
   }
 
   async onPauseTimeoutChanged(event: ChannelPauseTimeoutChangedEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, { open: true, status: deadlineStatus(event.expiresAt) });
+    await this.#refresh(event, { open: true, status: deadlineStatus(event.expiresAt) });
   }
 
   async onPauseExpiring(event: ChannelPauseExpiringEvent<TTarget>): Promise<void> {
-    await this.#refresh(event, undefined, { open: true, status: expiringStatus(event.expiresAt) });
+    await this.#refresh(event, { open: true, status: expiringStatus(event.expiresAt) });
   }
 
   async onPauseReassigned(event: ChannelPauseReassignedEvent<TTarget>): Promise<void> {
-    const ref = event.externalRef === undefined ? undefined : refOf(event.externalRef);
-    await this.#refresh(event, ref, {
+    await this.#refresh(event, {
       open: true,
       status: "Reassigned",
       assignees: event.assignees,
@@ -115,7 +118,7 @@ export class SlackChannel<TTarget = never> {
 
   async onPauseJoinFailed(event: ChannelPauseJoinFailedEvent<TTarget>): Promise<void> {
     const status = `The step failed (${event.errorCode}); its error path is running`;
-    await this.#refresh(event, undefined, { open: false, status });
+    await this.#refresh(event, { open: false, status });
   }
 
   async #post(ask: ChannelAsk<TTarget>): Promise<SlackMessageRef> {
@@ -133,17 +136,19 @@ export class SlackChannel<TTarget = never> {
     return pauseCard({ ...context, title }, { pauseId, buttons, status: shape.status });
   }
 
-  /** Edits the pause's message once per delivery; a failed edit is retried by the core's redelivery. */
-  async #refresh(
-    event: Notice,
-    hint: SlackMessageRef | undefined,
-    shape: CardShape,
-  ): Promise<void> {
+  /**
+   * Edits the card the event's `externalRef` names, once per delivery; a failed edit is retried by the core's
+   * redelivery. A notice with no usable ref edits nothing: the card is never searched for or guessed.
+   */
+  async #refresh(event: Notice, shape: CardShape): Promise<void> {
+    const ref = event.externalRef === undefined ? undefined : refOf(event.externalRef);
+    if (ref === undefined) {
+      this.#logger.debug("slack.notice-without-card");
+      return;
+    }
     await this.#deliveries.run(
       event.deliveryId,
       async () => {
-        const ref = hint ?? (await this.#find(event.pauseId));
-        if (ref === undefined) throw new SlackMessageUnknownError();
         const context = {
           input: event.input,
           toolCall: event.toolCall,
@@ -155,20 +160,26 @@ export class SlackChannel<TTarget = never> {
     );
   }
 
-  /** The old message of a reassigned pause loses its buttons; the new card is already posted, so a failure is logged, not thrown. */
-  async #takeButtonsOff(pauseId: string, ask: ChannelAsk<TTarget>): Promise<void> {
+  /**
+   * The old message of a reassigned pause loses its buttons when this pod sent it; another pod's card is edited by the
+   * old pause's own `onPauseClosed` (which carries its `externalRef`). The new card is already posted, so a failure is
+   * logged, not thrown.
+   */
+  async #takeButtonsOff(
+    pauseId: string,
+    ref: SlackMessageRef | undefined,
+    ask: ChannelAsk<TTarget>,
+  ): Promise<void> {
     try {
-      const ref = await this.#find(pauseId);
-      if (ref === undefined) return;
+      if (ref === undefined) {
+        this.#logger.debug("slack.replace-without-card");
+        return;
+      }
       const shape = { open: false, status: "Reassigned: a newer card replaces this one" };
       await this.#options.api.updateMessage(ref, this.#cardOf(ask, pauseId, shape));
     } catch {
-      (this.#options.logger ?? SILENT_LOGGER).warn("slack.replace-failed");
+      this.#logger.warn("slack.replace-failed");
     }
-  }
-
-  async #find(pauseId: string): Promise<SlackMessageRef | undefined> {
-    return this.#sent.get(pauseId) ?? (await this.#options.locate(pauseId));
   }
 
   #remember(pauseId: string, ref: SlackMessageRef): void {
