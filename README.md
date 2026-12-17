@@ -1,78 +1,187 @@
 # @agboss/slack
 
-Slack for [AGBoss](https://agboss.dev) pauses: Block Kit approval cards, signed HTTPS webhooks with replay protection, and Socket Mode that works behind NAT with no inbound port. No Slack SDK: the package uses Node 22's `fetch`, `crypto` and `WebSocket`. npm: `@agboss/slack`.
+**Version 0.1.3 · Released 2026-12-17 · Maintained by [Pavel Ravvich](https://github.com/PavelRavvich)** · [What changed in 0.1.3](https://github.com/agbossjs/slack/blob/slack-v0.1.3/CHANGELOG.md)
 
-- `SlackChannel`: the `@Channel` transport. It posts a card with the buttons, keeps it true as the pause moves (closed, expired, extended, reassigned: one `chat.update` per `deliveryId`, on any pod, of the card the notice's `externalRef` names), and takes the old card's buttons off when a send `replaces` a pause.
-- `slackWebhookListener(app, options)`: verifies `X-Slack-Signature` (v0 HMAC over the raw bytes, constant time, 5 minute window on the runtime clock), answers `url_verification`, and turns button clicks and threaded replies into `app.resume`.
-- `startSlackSocketMode(app, options)`: the same, over a WebSocket this process opens to Slack (`apps.connections.open`). Envelopes are acknowledged at once; the connection reconnects with backoff and rolls over on `refresh_requested`.
-- `SlackApiClient`: `chat.postMessage`, `chat.update`, `apps.connections.open`; waits out `Retry-After` on the runtime clock; its errors carry Slack's error code, never a token or a body.
+## What is @agboss/slack?
 
-It needs `@agboss/core` 0.1.3 (a peer dependency, pinned exactly) and Node 22.16+.
+`@agboss/slack` is the Slack transport for [AGBoss](https://github.com/agbossjs/agboss), a typed language for agent harnesses (HarnessDSL) embedded in TypeScript and compiled to LangGraph. When an agent run pauses for a person (a tool approval or an external task), version 0.1.3 posts a Block Kit card to a Slack channel and turns the click or the threaded reply back into the pause's answer. It has no Slack SDK: it uses Node 22's `fetch`, `crypto` and `WebSocket`.
 
-## Set up
+What the package exports:
 
-Slack app scopes: `chat:write` (bot token `xoxb-…`), and for Socket Mode an app-level token `xapp-…` with `connections:write`. Subscribe to interactivity, and to `message.channels` / `message.groups` for threaded replies. For webhooks set the request URL to your route and keep the app's signing secret.
+- **`SlackChannel`**: the `@Channel` transport. It posts the card, then edits it as the pause moves (closed, about to expire, deadline changed, reassigned, answer not taken, join failed).
+- **`slackWebhookListener(app, options)`**: takes Slack's signed HTTPS requests and answers pauses through `app.resume`.
+- **`startSlackSocketMode(app, options)`**: the same, over a WebSocket this process opens to Slack, so it needs no public URL.
+- **`SlackApiClient`**: `chat.postMessage`, `chat.update` and `apps.connections.open`, with `Retry-After` waits.
+
+## What is new in @agboss/slack 0.1.3?
+
+`@agboss/slack` 0.1.3 is the first release of the package: it is not on npm before this version, so there is nothing to upgrade from. It implements the `@agboss/core` 0.1.3 transport contract and passes the core's `channelTransportContract` through both the webhook and Socket Mode. The full list is in the [changelog](https://github.com/agbossjs/slack/blob/slack-v0.1.3/CHANGELOG.md).
+
+- **Cards by reference:** a notice edits the message named by the pause's `externalRef` (`<channelId>:<messageTs>`), once per delivery, on any pod.
+- **Bound answers:** a click answers only the pause and the message it came from.
+- **Release:** published from a tag `slack-v0.1.3` by [`release.yml`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/.github/workflows/release.yml) with npm provenance.
+
+## How do I install @agboss/slack?
+
+`@agboss/slack` installs from npm next to `@agboss/core`. Version 0.1.3 declares the peer dependency `@agboss/core` `^0.1.3`, has no other runtime dependency, and runs on Node.js 22.16 or newer, as its [`package.json`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/package.json) states.
+
+```sh
+npm install @agboss/core @agboss/slack
+```
+
+## How do I set up the Slack app for @agboss/slack?
+
+The Slack app needs a bot token and a way to deliver clicks. Pick the HTTPS webhook or Socket Mode; one application can run both, because the core records a single answer per pause.
+
+- **Bot token:** `xoxb-…` with the scope `chat:write`, for the card and its edits.
+- **Interactivity:** switch it on so that button clicks are sent to you.
+- **Threaded replies:** subscribe to `message.channels` and `message.groups` (the Events API) to take a reply in a card's thread as a free-text answer.
+- **Webhook:** set the request URL to your route and keep the app's signing secret.
+- **Socket Mode:** an app-level token `xapp-…` with `connections:write`.
+
+## How do I post an approval card and take the answer?
+
+You declare the approval target and a `@Channel` class that extends `SlackChannel`, then give the application a listener. `@agboss/slack` 0.1.3 posts the card from `send`, and the listener resolves the click with `app.resume`. The example below was type-checked against the package's exports for 0.1.3.
 
 ```ts
-import { Channel } from "@agboss/core";
+import { Channel, PauseRespondent, ToolApproval } from "@agboss/core";
+import { Text } from "@agboss/core/dto";
 import { minutes } from "@agboss/core/units";
-import {
-  SlackApiClient,
-  SlackChannel,
-  slackWebhookListener,
-  startSlackSocketMode,
-} from "@agboss/slack";
+import { SlackApiClient, SlackChannel, type SlackClock } from "@agboss/slack";
 
-const api = new SlackApiClient({
+class RefundDto {
+  @Text({ prompt: "the order to refund" })
+  orderId!: string;
+}
+
+@ToolApproval({
+  name: "refund-approval",
+  description: "A manager approves every refund",
+  input: RefundDto,
+  respondent: PauseRespondent.Owner,
+  timeout: minutes(10),
+})
+export class RefundApproval {}
+
+// the runtime's time: the replay window and the Retry-After waits are read on it
+const clock: SlackClock = {
+  now: () => new Date(),
+  sleep: (delay) => new Promise((done) => setTimeout(done, delay)),
+};
+
+export const api = new SlackApiClient({
   botToken: () => process.env.SLACK_BOT_TOKEN ?? "",
   appToken: () => process.env.SLACK_APP_TOKEN ?? "", // Socket Mode only
-  clock, // the application's runtime clock
+  clock,
 });
 
-@Channel({ name: "refund-slack", target: RefundApproval, ttl: minutes(10) })
-class RefundSlack extends SlackChannel<typeof RefundApproval> {
+@Channel({
+  name: "refund-slack",
+  description: "Posts the refund approval to #refunds",
+  target: RefundApproval,
+  ttl: minutes(10),
+})
+export class RefundSlack extends SlackChannel<RefundApproval> {
   constructor() {
     super({ api, channel: "C0123456789" });
   }
 }
-
-// HTTPS: mount `handler` on the route Slack posts to, with the raw body and headers.
-const webhook = slackWebhookListener(app, {
-  signingSecret: () => process.env.SLACK_SIGNING_SECRET ?? "",
-  channelName: "refund-slack",
-});
-
-// or NAT-free: no route, no public URL.
-const socket = startSlackSocketMode(app, { api, channelName: "refund-slack" });
-
-// shutdown: stop listening, let the answers settle, then close the application.
-await socket.stop();
-await webhook.settled();
-await app.close();
 ```
 
-`app` is the application (`createApp`, or the contract's `FakeTransportApp` in a test). The listeners take their `clock` and `logger` from it (`app.resolve(Clock)`, `app.resolve(Logger)`) unless the options name their own: the replay window and every wait are read on that clock. In production and under `testWith` it is the runtime's clock; an eval pins the business clock to an arbitrary date, so there pass `clock` (the runtime's) to keep the replay window on real time. The listener logs through the application's `Logger` (fixed codes and short facts, never a token, body or message text). The channel has no application to ask: its `logger` option defaults to silent.
+## How do I receive clicks over HTTPS?
 
-A notice finds its card from `event.externalRef` (what `send` returned, `<channelId>:<messageTs>`), so any pod can edit it. A pause with no ref, or one that is not a card, is told to nobody: the notice edits nothing, and the channel says so at debug level (`slack.notice-without-card`). A send that `replaces` a pause takes the old card's buttons off only when this pod sent it; another pod's old card is edited by that pause's own `onPauseClosed`.
+`slackWebhookListener(app, options)` returns a `handler` for the route Slack posts to, and `settled()` for shutdown. Pass the raw body, as it came: the signature covers those bytes, so a re-serialized JSON fails it. The listener answers Slack's `url_verification` challenge, so the same route can be the interactivity and the Events API URL.
 
-External tasks with their own answers pass `buttons` (each button names its `decision` on the server's side) to the channel and to both listeners.
+```ts
+import {
+  slackWebhookListener,
+  type SlackPauseApp,
+  type SlackWebhookRequest,
+  type SlackWebhookResponse,
+} from "@agboss/slack";
 
-## What it guarantees
+export function mountSlackRoute(app: SlackPauseApp): {
+  route: (request: SlackWebhookRequest) => Promise<SlackWebhookResponse>;
+  close: () => Promise<void>;
+} {
+  const webhook = slackWebhookListener(app, {
+    signingSecret: () => process.env.SLACK_SIGNING_SECRET ?? "",
+    channelName: "refund-slack", // the @Channel name: only pauses asked through it are answered
+  });
+  return {
+    route: (request) => webhook.handler(request),
+    close: () => webhook.settled(), // await it before app.close()
+  };
+}
+```
 
-- A request with a missing, malformed, wrong or stale signature is refused with 401 before its body is parsed. A secret that cannot be read refuses everything.
-- A click answers only the pause it belongs to: its button is one the card offered, the pause is open and was asked through this channel (`channelName`), and the pause's `externalRef` is exactly the message the click came from (`<channelId>:<messageTs>`). The answer is the button's own decision, never one from the request. `allowedTeamIds` limits it to workspaces; the actor is `{ id: user.id, orgId: team.id }`, so the pause's `permitAnswer` decides who may answer.
-- A Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once. Two listeners (pods, or HTTP and Socket Mode together) racing for one pause are settled by the core: the second sees it closed.
-- An answer slower than 2.5 seconds is acknowledged with 200 and finishes in the listener's in-flight set (`await webhook.settled()` before `app.close()`); a Socket Mode envelope is acknowledged on receipt.
-- No token, signing secret, request body or message text is logged.
+## How do I receive clicks without a public URL?
 
-## Limits
+`startSlackSocketMode(app, options)` opens the connection from this process to Slack, so it needs no inbound port and works behind NAT. It acknowledges every envelope on receipt, reconnects with a growing pause (1 second, doubling to 30), opens the replacement before closing the old socket when Slack asks for a `refresh_requested`, and gives up on a socket that sends no `hello` within 10 seconds ([`socket-supervisor.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/socket/socket-supervisor.ts)).
 
-- Slack has no idempotency key for `chat.postMessage`: a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
-- The dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
-- A Socket Mode envelope is acknowledged before its answer is applied, as Slack advises; an answer that then fails for a transient reason is logged (`slack.dispatch-failed`) and not redelivered.
+```ts
+import { startSlackSocketMode, type SlackApiClient, type SlackPauseApp } from "@agboss/slack";
 
-## Development
+export async function listenOverSocketMode(app: SlackPauseApp, api: SlackApiClient) {
+  const socket = startSlackSocketMode(app, { api, channelName: "refund-slack" });
+  // shutdown: stop listening, let the answers settle, then close the application
+  await socket.stop();
+}
+```
 
-`npm run check` runs root, format, suppressions, lint, types, knip and the tests. Tests need no network: Slack and its WebSocket are fakes, and the package passes the core's `channelTransportContract`. `MUTATION_SHARD=signing|dispatch|socket|channel npm run test:mutation` runs Stryker on one shard.
+## Which requests does @agboss/slack refuse?
 
-Apache-2.0.
+`@agboss/slack` checks every webhook request before it reads the body, and fails closed. The table lists the status each case gets; the limits are constants of [`slack-signature.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/signing/slack-signature.ts) and [`slack-webhook.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/webhook/slack-webhook.ts).
+
+| Case                                                                                                                    | Status |
+| ----------------------------------------------------------------------------------------------------------------------- | ------ |
+| Body larger than 1 MiB (`maxBodyBytes`), checked first                                                                  | 413    |
+| Signature missing, malformed, wrong, or timestamp more than 5 minutes (`SLACK_REPLAY_WINDOW_MS`) from the runtime clock | 401    |
+| Signed body that is not a readable payload                                                                              | 400    |
+| Click or reply of a workspace outside `allowedTeamIds`, or not bound to its pause                                       | 403    |
+| Button for a pause that does not exist                                                                                  | 404    |
+| The signing secret cannot be read, or `app.resume` fails unexpectedly                                                   | 500    |
+| Anything else that is valid, including a retry or a pause already closed                                                | 200    |
+
+## How does @agboss/slack bind a click to its pause?
+
+A click answers one pause and nothing else. The listener finds the pause by the id the button carries, then requires that the button is one the card offered, the pause is still pending, and the pause was asked through the channel named by `channelName` (when set). It also requires that the pause's `externalRef` equals the message the click came from. The decision is the button's own, set on the server; no request can supply one.
+
+- **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, so the pause's `permitAnswer` decides who may answer. `allowedTeamIds` limits it to workspaces, and an envelope team that differs from the user's team is refused.
+- **Retries:** a Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once; two listeners racing for one pause are settled by the core, and the second sees it closed.
+- **Slow answers:** an answer slower than 2.5 seconds (`ackWithin`) is acknowledged with 200 and finishes in the listener's in-flight set.
+- **Logs:** no token, signing secret, request body or message text is logged.
+
+## How does @agboss/slack keep a card true?
+
+`SlackChannel` edits the card named by `event.externalRef`, which `send` returned as `<channelId>:<messageTs>`, once per `deliveryId`, so any pod can do it. A notice with no usable ref edits nothing and logs `slack.notice-without-card` at debug level: the card is never searched for or guessed. A send that `replaces` a pause takes the old card's buttons off only when this pod sent that card; another pod's old card is edited by that pause's own `onPauseClosed`.
+
+- **Titles and buttons:** `title` and `buttons` options change the card's title and its answers; an `@ExternalTask` lists its own `buttons`, which are passed to the channel and to both listeners.
+- **Where it posts:** `channel` is a Slack channel or user id, or a function of the ask's `assignees`.
+
+## Which clock and logger does @agboss/slack use?
+
+The listeners take `clock` and `logger` from the application (`app.resolve(Clock)` and `app.resolve(Logger)`) unless the options name their own. The replay window and every wait are read on that clock. Under `testWith` and in production it is the runtime's clock; an eval pins the business clock to an arbitrary date, so there pass `clock` explicitly. `SlackChannel` has no application to ask, so its `logger` option defaults to silent.
+
+## What are the limits of @agboss/slack?
+
+`@agboss/slack` 0.1.3 keeps its memory in the process and relies on the core for what must hold across pods, so a few things are by design. Each limit below is a constant or an option in the source, and none of them is hidden by a retry.
+
+- **Repeated sends:** Slack has no idempotency key for `chat.postMessage`, so a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
+- **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
+- **Socket Mode:** an envelope is acknowledged before its answer is applied, as Slack advises; an answer that then fails for a transient reason is logged (`slack.dispatch-failed`) and not redelivered.
+- **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).
+
+## How is @agboss/slack tested?
+
+The tests need no network: Slack's Web API, its WebSocket and the application are fakes, and the package passes the core's `channelTransportContract` through the webhook and through Socket Mode. The [CI workflow](https://github.com/agbossjs/slack/blob/slack-v0.1.3/.github/workflows/ci.yml) runs `npm run check` (root allowlist, format, suppressions, lint, types, knip, the tests) and four mutation shards (`signing`, `dispatch`, `socket`, `channel`) defined in [`mutation-shards.mjs`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/scripts/mutation-shards.mjs), each required to kill or justify every mutant.
+
+```sh
+npm ci
+npm run check
+MUTATION_SHARD=signing npm run test:mutation
+```
+
+## What license does @agboss/slack use?
+
+`@agboss/slack` 0.1.3 is released under the [Apache-2.0 license](https://github.com/agbossjs/slack/blob/slack-v0.1.3/LICENSE), the license declared in its `package.json`, and the same one as `@agboss/core`. The license file ships in the npm tarball.
