@@ -19,4 +19,4 @@ passes its `channelTransportContract`; it never changes the core.
   a click is bound to its pause (button, open pause, channel name, externalRef = the clicked message);
   never log a token, secret, body or message text.
 - A notice edits the card of `event.externalRef` and nothing else: no ref, no edit (debug log); never a search or a guess. Clock and logger of a listener come from `app.resolve` unless an option overrides them.
-- `@agboss/core` is pinned exactly in `peerDependencies` and `devDependencies`.
+- `@agboss/core`: `devDependencies` pins the published version exactly (from npm, never a tarball); `peerDependencies` is `^` of it (`scripts/release/release-plan.mjs` checks both).
