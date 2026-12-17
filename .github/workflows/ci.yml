@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# @agboss/core is the published one the lockfile pins (this repository never builds a commit of the
+# core); the tests need no network and no database: a fake Slack, a fake WebSocket, a fake app
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Check (root, format, suppressions, lint, types, knip, the tests)
+        run: npm run check
+
+  # agbossjs/agboss#1213: mutation testing of the money-path modules, one job per shard of
+  # scripts/mutation-shards.mjs (MUTATION_SHARD), each incremental: its last run's results cached,
+  # keyed by the mutation setup, so a change of the Stryker config or of the shards runs it cold:
+  # every mutant killed or justified where it stands, else red. mutation-nightly.yml runs every
+  # shard cold.
+  mutation:
+    name: mutation ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [signing, dispatch, socket, channel]
+    env:
+      MUTATION_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Restore the shard's last mutation run
+        uses: actions/cache@v6
+        with:
+          path: reports/stryker-incremental-${{ matrix.shard }}.json
+          key: stryker-${{ matrix.shard }}-${{ hashFiles('stryker.config.mjs', 'scripts/mutation-shards.mjs', 'vitest.mutation.config.ts') }}-${{ github.sha }}
+          restore-keys: stryker-${{ matrix.shard }}-${{ hashFiles('stryker.config.mjs', 'scripts/mutation-shards.mjs', 'vitest.mutation.config.ts') }}-
+
+      - name: Mutation testing of the shard (break below 100 % killed or justified)
+        run: npm run test:mutation
+
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mutation-report-${{ matrix.shard }}
+          path: reports/mutation/
