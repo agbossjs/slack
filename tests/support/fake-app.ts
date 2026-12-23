@@ -53,7 +53,7 @@ function matches(pause: ListedPause, query: PausesQuery | undefined): boolean {
   return statuses.includes(pause.status);
 }
 
-/** An application with tenanted pauses, answering `resume` and `listPauses` as the core does. */
+/** An application with tenanted pauses, answering `enqueueResume` and `listPauses` as the core does. */
 export class FakeApp implements SlackPauseApp {
   readonly seen: SeenResume[] = [];
   readonly queries: (PausesQuery | undefined)[] = [];
@@ -63,7 +63,7 @@ export class FakeApp implements SlackPauseApp {
   ];
   /** Actors the target refuses. */
   readonly refused = new Set<string>(["U_REFUSED"]);
-  /** Held until the test releases it, when set: a slow resume. */
+  /** Held until the test releases it, when set: a slow store. */
   gate: Promise<void> | undefined;
   /** Rejections to throw before succeeding. */
   failures: Error[] = [];
@@ -95,7 +95,7 @@ export class FakeApp implements SlackPauseApp {
     return Promise.resolve({ items: this.pauses.filter((one) => matches(one, query)) });
   }
 
-  async resume(request: ResumeRequest, options?: ResumeOptions): Promise<unknown> {
+  async enqueueResume(request: ResumeRequest, options?: ResumeOptions): Promise<unknown> {
     const one: SeenResume = { request, options };
     this.seen.push(one);
     await this.gate;

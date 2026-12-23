@@ -26,7 +26,10 @@ export interface SlackWebhookOptions extends SlackInboundOptions {
   readonly clock?: SlackClock;
   /** The largest body accepted, in bytes, checked before anything is read of it; default 1 MiB (413). The route should cap the read too. */
   readonly maxBodyBytes?: number;
-  /** How long a request waits for `app.resume` before it is acknowledged anyway; default 2.5 s (Slack gives 3 s). */
+  /**
+   * How long a request waits for its answer to be recorded before it is told 503; default 2.5 s (Slack gives 3 s). The
+   * recording goes on, and Slack's retry joins it.
+   */
   readonly ackWithin?: ReturnType<typeof seconds>;
 }
 
@@ -41,7 +44,9 @@ const STATUS: Readonly<Record<DispatchOutcome, number>> = {
   [DispatchOutcome.Resumed]: 200,
   [DispatchOutcome.Duplicate]: 200,
   [DispatchOutcome.Ignored]: 200,
-  [DispatchOutcome.Unknown]: 404,
+  [DispatchOutcome.NotTaken]: 200,
+  [DispatchOutcome.Unknown]: 200,
+  // the core's transport contract asks for a 4xx here; the retry it causes is a duplicate, answered 200
   [DispatchOutcome.Forbidden]: 403,
   [DispatchOutcome.Failed]: 500,
 };
@@ -52,9 +57,9 @@ const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 
 /**
  * Signed HTTPS webhooks: Slack's v0 signature over the raw body is checked first (constant time,
- * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. An
- * answer that takes longer than Slack's 3 seconds is acknowledged with 200 and finishes in the
- * listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
+ * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. A 200
+ * means that the answer is recorded or never can be. One that is not recorded within Slack's 3 seconds is told 503 and
+ * finishes in the listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
  * is told to the inbound metric once: what is refused before it is dispatched here, the rest by the
  * dispatcher when its answer has settled.
  */
@@ -92,7 +97,7 @@ export function slackWebhookListener(
       traceContext: traceContextOf(request),
     });
     const outcome = await within(work, clock, options);
-    return { status: STATUS[outcome] };
+    return { status: outcome === undefined ? 503 : STATUS[outcome] };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
   const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
@@ -124,16 +129,14 @@ async function verdictOf(
   });
 }
 
-/** The outcome of `work`, or `Resumed` once the ack budget has passed: the answer goes on in the background. */
+/** The outcome of `work`; `undefined` once the budget has passed: it is not known, and the work goes on. */
 async function within(
   work: Promise<DispatchOutcome>,
   clock: SlackClock,
   options: SlackWebhookOptions,
-): Promise<DispatchOutcome> {
+): Promise<DispatchOutcome | undefined> {
   const stop = new AbortController();
-  const budget = clock
-    .sleep(options.ackWithin ?? DEFAULT_ACK, stop.signal)
-    .then(() => DispatchOutcome.Resumed);
+  const budget = clock.sleep(options.ackWithin ?? DEFAULT_ACK, stop.signal).then(() => undefined);
   try {
     return await Promise.race([work, budget]);
   } finally {

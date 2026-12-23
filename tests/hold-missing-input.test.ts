@@ -63,6 +63,7 @@ async function replyInThread(text: string): Promise<Record<string, unknown>> {
 
 const post = (event: Record<string, unknown>) =>
   slackWebhookListener(app, {
+    api: slack.api(clock),
     signingSecret: SIGNING_SECRET,
     channelName: CHANNEL_NAME,
   }).handler(signedRequest(JSON.stringify(event), clock.now().getTime() / 1000));

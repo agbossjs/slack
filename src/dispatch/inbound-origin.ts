@@ -21,6 +21,7 @@ const INBOUND: Readonly<Record<DispatchOutcome, ChannelInboundOutcome>> = {
   [DispatchOutcome.Resumed]: "accepted",
   [DispatchOutcome.Duplicate]: "duplicate",
   [DispatchOutcome.Ignored]: "ignored",
+  [DispatchOutcome.NotTaken]: "ignored",
   [DispatchOutcome.Unknown]: "ignored",
   [DispatchOutcome.Forbidden]: "unauthorized",
   [DispatchOutcome.Failed]: "failed",

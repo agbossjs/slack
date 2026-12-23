@@ -10,6 +10,7 @@ import {
   type SlackLogger,
 } from "../src/index.js";
 import { CHANNEL_NAME, FakeApp, OTHER_PAUSE, PAUSE, TENANT } from "./support/fake-app.js";
+import { FakeSlack } from "./support/fake-slack.js";
 import { settle } from "./support/fake-socket.js";
 import {
   SIGNING_SECRET,
@@ -24,6 +25,7 @@ let clock: VirtualClock;
 let app: FakeApp;
 let listener: SlackWebhookListener;
 let logged: string[];
+let slack: FakeSlack;
 
 const epoch = (): number => Math.floor(clock.now().getTime() / 1000);
 const click = (options?: ClickOptions, extra: Record<string, string> = {}) =>
@@ -35,6 +37,7 @@ function build(extra: Partial<Parameters<typeof slackWebhookListener>[1]> = {}):
     debug: () => undefined,
   };
   listener = slackWebhookListener(app, {
+    api: slack.api(clock),
     signingSecret: SIGNING_SECRET,
     channelName: CHANNEL_NAME,
     logger,
@@ -46,6 +49,7 @@ beforeEach(() => {
   clock = new VirtualClock(new Date("2026-01-05T09:00:00.000Z"));
   app = new FakeApp(new FakeTransportApp(clock));
   logged = [];
+  slack = new FakeSlack();
   build();
 });
 
@@ -192,8 +196,8 @@ describe("a button click", () => {
       expect((await listener.handler(click({ triggerId: "t3" }))).status).toBe(200);
     });
 
-    it("answers an unknown pause id with 404 and an unknown button with 200 without resuming", async () => {
-      expect((await listener.handler(click({ pauseId: "f".repeat(32) }))).status).toBe(404);
+    it("answers an unknown pause id and an unknown button with 200, without resuming", async () => {
+      expect((await listener.handler(click({ pauseId: "f".repeat(32) }))).status).toBe(200);
       expect(
         (await listener.handler(click({ actionId: "agboss_delete", triggerId: "t4" }))).status,
       ).toBe(200);
@@ -241,7 +245,7 @@ describe("a button click", () => {
     expect(app.recorded).toHaveLength(1);
   });
 
-  it("acknowledges within the budget while a slow resume settles in the listener's own set", async () => {
+  it("says 503 at the end of its budget, never 200, while a slow answer settles in the listener's own set", async () => {
     let release: () => void = () => undefined;
     app.gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -249,7 +253,7 @@ describe("a button click", () => {
     const pending = listener.handler(click());
     await settle();
     await clock.advance(seconds(2.5));
-    expect((await pending).status).toBe(200);
+    expect((await pending).status).toBe(503);
     expect(app.recorded).toHaveLength(0);
     let settled = false;
     const done = listener.settled().then(() => {
@@ -432,9 +436,9 @@ describe("a click is bound to its message and its tenant", () => {
 });
 
 describe("what the core may refuse after the listing", () => {
-  it("answers 404 when the pause vanished between the listing and the resume", async () => {
+  it("answers 200 when the pause vanished between the listing and the resume", async () => {
     app.failures = [new PauseError.UnknownPause({ message: "gone" })];
-    expect((await listener.handler(click())).status).toBe(404);
+    expect((await listener.handler(click())).status).toBe(200);
   });
 
   it("logs only the class of an unexpected failure", async () => {
@@ -452,6 +456,7 @@ describe("what the core may refuse after the listing", () => {
 describe("what the listener logs and leaves behind", () => {
   it("writes to the application's Logger unless it is given one: the code and its facts, stamped by the clock, no secret or body", async () => {
     const own = slackWebhookListener(app, {
+      api: slack.api(clock),
       signingSecret: SIGNING_SECRET,
       channelName: CHANNEL_NAME,
     });
@@ -475,12 +480,15 @@ describe("what the listener logs and leaves behind", () => {
       }
     }
     const broken: SlackPauseApp = {
-      resume: (request, options) => app.resume(request, options),
+      enqueueResume: (request, options) => app.enqueueResume(request, options),
       listPauses: (query) => app.listPauses(query),
       resolve: <T>(token: abstract new (...args: never[]) => T): T =>
         token === (Logger as unknown) ? (new Broken() as T) : app.resolve(token),
     };
-    const quiet = slackWebhookListener(broken, { signingSecret: SIGNING_SECRET });
+    const quiet = slackWebhookListener(broken, {
+      api: slack.api(clock),
+      signingSecret: SIGNING_SECRET,
+    });
     expect((await quiet.handler({ ...click(), body: "tampered" })).status).toBe(401);
   });
 

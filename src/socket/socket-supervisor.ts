@@ -1,5 +1,6 @@
 import { seconds } from "@agboss/core/units";
 import type { SlackApiClient } from "../client/slack-api.js";
+import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
 import { inboundOf, type SlackInbound } from "../dispatch/slack-inbound.js";
 import type { SlackClock } from "../support/clock.js";
@@ -29,13 +30,15 @@ const inboundIn = ({ type, payload }: Envelope): SlackInbound =>
 /**
  * Keeps one Socket Mode connection alive, from this process outwards (no inbound port): opens it,
  * reconnects with backoff when it drops, opens the replacement before closing the old one when Slack
- * asks for a refresh, and on `stop()` closes every socket and waits for the answers in flight.
+ * asks for a refresh, and on `stop()` lets the answers in flight be recorded and acknowledged, then closes every socket.
+ * An envelope is acknowledged when its answer is recorded or never can be; Slack sends an event again that is not.
  */
 export class SocketSupervisor implements ConnectionHandlers {
   readonly #deps: SupervisorDeps;
   readonly #stopping = new AbortController();
   readonly #sockets = new Set<SocketConnection>();
   readonly #tasks = new Set<Promise<unknown>>();
+  readonly #answering = new Set<Promise<unknown>>();
   #current: SocketConnection | undefined;
   #replacing = false;
 
@@ -49,6 +52,7 @@ export class SocketSupervisor implements ConnectionHandlers {
 
   async stop(): Promise<void> {
     this.#stopping.abort();
+    await Promise.allSettled([...this.#answering]); // nothing new is taken once it is stopping
     for (const socket of this.#sockets) socket.close();
     while (this.#tasks.size > 0) await Promise.allSettled([...this.#tasks]);
     await this.#deps.dispatcher.settled();
@@ -57,8 +61,13 @@ export class SocketSupervisor implements ConnectionHandlers {
   onEnvelope(connection: SocketConnection, envelope: Envelope): void {
     if (this.#stopping.signal.aborted) return;
     const receivedAt = this.#deps.clock.now();
-    connection.ack(envelope.id);
-    void this.#deps.dispatcher.dispatch(inboundIn(envelope), { transport: "socket", receivedAt });
+    const answering = this.#deps.dispatcher
+      .dispatch(inboundIn(envelope), { transport: "socket", receivedAt })
+      .then((outcome) => {
+        if (outcome !== DispatchOutcome.Failed) connection.ack(envelope.id);
+      });
+    this.#answering.add(answering);
+    void answering.finally(() => this.#answering.delete(answering));
   }
 
   onDisconnect(connection: SocketConnection, reason: string | undefined): void {

@@ -47,6 +47,7 @@ const outcomes = (): unknown[] => reports.map((one) => one.report.outcome);
 
 function build(extra: Partial<Parameters<typeof slackWebhookListener>[1]> = {}): void {
   listener = slackWebhookListener(app, {
+    api: new FakeSlack().api(clock),
     signingSecret: SIGNING_SECRET,
     channelName: CHANNEL_NAME,
     logger: SILENT,
@@ -93,7 +94,7 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
     const [answered, refused] = [click(), click({ userId: "U_REFUSED", triggerId: "t2" })];
     // the refusal is remembered too, so it goes first: the pause is still open for it
     expect((await listener.handler(refused)).status).toBe(403);
-    expect((await listener.handler(refused)).status).toBe(403);
+    expect((await listener.handler(refused)).status).toBe(200);
     await listener.handler(answered);
     await listener.handler(answered);
     expect(outcomes()).toStrictEqual(["unauthorized", "duplicate", "accepted", "duplicate"]);
@@ -146,13 +147,13 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
     expect(outcomes()).toStrictEqual(["failed", "accepted", "failed"]);
   });
 
-  it("measures from the request's arrival until the answer settled, even past the ack; settled() waits for the report", async () => {
+  it("measures from the request's arrival until the answer settled, even past the budget; settled() waits for the report", async () => {
     const release = hold();
     const pending = listener.handler(click());
     await settle();
     await clock.advance(seconds(2.5));
-    expect((await pending).status).toBe(200);
-    expect(reports).toStrictEqual([]); // acknowledged, not answered yet: nothing is claimed
+    expect((await pending).status).toBe(503);
+    expect(reports).toStrictEqual([]); // not recorded yet: nothing is claimed
     await clock.advance(seconds(1.5));
     release();
     await listener.settled();

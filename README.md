@@ -9,7 +9,7 @@
 What the package exports:
 
 - **`SlackChannel`**: the `@Channel` transport. It posts the card, then edits it as the pause moves (closed, about to expire, deadline changed, reassigned, answer not taken, join failed).
-- **`slackWebhookListener(app, options)`**: takes Slack's signed HTTPS requests and answers pauses through `app.resume`.
+- **`slackWebhookListener(app, options)`**: takes Slack's signed HTTPS requests and answers pauses through `app.enqueueResume`.
 - **`startSlackSocketMode(app, options)`**: the same, over a WebSocket this process opens to Slack, so it needs no public URL.
 - **`SlackApiClient`**: `chat.postMessage`, `chat.update` and `apps.connections.open`, with `Retry-After` waits.
 
@@ -37,11 +37,11 @@ The Slack app needs a bot token and a way to deliver clicks. Pick the HTTPS webh
 - **Interactivity:** switch it on so that button clicks are sent to you.
 - **Threaded replies:** subscribe to `message.channels` and `message.groups` (the Events API) to take a reply in a card's thread as a free-text answer.
 - **Webhook:** set the request URL to your route and keep the app's signing secret.
-- **Socket Mode:** an app-level token `xapp-…` with `connections:write`.
+- **Socket Mode:** an envelope whose answer could not be recorded is not acknowledged and is logged (`slack.dispatch-failed`). Slack may send an event again; for a click, the person is asked to press again.
 
 ## How do I post an approval card and take the answer?
 
-You declare the approval target and a `@Channel` class that extends `SlackChannel`, then give the application a listener. `@agboss/slack` 0.1.3 posts the card from `send`, and the listener resolves the click with `app.resume`. The example below was type-checked against the package's exports for 0.1.3.
+You declare the approval target and a `@Channel` class that extends `SlackChannel`, then give the application a listener. `@agboss/slack` 0.1.3 posts the card from `send`, and the listener records the click with `app.enqueueResume`. The example below was type-checked against the package's exports for 0.1.3.
 
 ```ts
 import { setTimeout } from "node:timers/promises";
@@ -97,16 +97,21 @@ export class RefundSlack extends SlackChannel<RefundApproval> {
 ```ts
 import {
   slackWebhookListener,
+  type SlackApiClient,
   type SlackPauseApp,
   type SlackWebhookRequest,
   type SlackWebhookResponse,
 } from "@agboss/slack";
 
-export function mountSlackRoute(app: SlackPauseApp): {
+export function mountSlackRoute(
+  app: SlackPauseApp,
+  api: SlackApiClient,
+): {
   route: (request: SlackWebhookRequest) => Promise<SlackWebhookResponse>;
   close: () => Promise<void>;
 } {
   const webhook = slackWebhookListener(app, {
+    api, // tells a person, in a message only they see, why their answer was not taken
     signingSecret: () => process.env.SLACK_SIGNING_SECRET ?? "",
     channelName: "refund-slack", // the @Channel name: only pauses asked through it are answered
   });
@@ -117,9 +122,11 @@ export function mountSlackRoute(app: SlackPauseApp): {
 }
 ```
 
+An answer is recorded with `app.enqueueResume` and acknowledged once it is durable; an instance that runs work (`ExecutionRole.All` or `Worker`) continues the run, so an `Ingress` instance can take answers. Both listeners throw at the start when the application has no `enqueueResume` (`@agboss/core` before 0.1.4); there is no fallback to `app.resume`. Keep at least one instance that runs work, or recorded answers wait for it.
+
 ## How do I receive clicks without a public URL?
 
-`startSlackSocketMode(app, options)` opens the connection from this process to Slack, so it needs no inbound port and works behind NAT. It acknowledges every envelope on receipt, reconnects with a growing pause (1 second, doubling to 30), opens the replacement before closing the old socket when Slack asks for a `refresh_requested`, and gives up on a socket that sends no `hello` within 10 seconds ([`socket-supervisor.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/socket/socket-supervisor.ts)).
+`startSlackSocketMode(app, options)` opens the connection from this process to Slack, so it needs no inbound port and works behind NAT. It acknowledges an envelope once its answer is recorded or can never be, reconnects with a growing pause (1 second, doubling to 30), opens the replacement before closing the old socket when Slack asks for a `refresh_requested`, and gives up on a socket that sends no `hello` within 10 seconds ([`socket-supervisor.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/socket/socket-supervisor.ts)).
 
 ```ts
 import { startSlackSocketMode, type SlackApiClient, type SlackPauseApp } from "@agboss/slack";
@@ -140,10 +147,10 @@ export async function listenOverSocketMode(app: SlackPauseApp, api: SlackApiClie
 | Body larger than 1 MiB (`maxBodyBytes`), checked first                                                                  | 413    |
 | Signature missing, malformed, wrong, or timestamp more than 5 minutes (`SLACK_REPLAY_WINDOW_MS`) from the runtime clock | 401    |
 | Signed body that is not a readable payload                                                                              | 400    |
-| Click or reply of a workspace outside `allowedTeamIds`, or not bound to its pause                                       | 403    |
-| Button for a pause that does not exist                                                                                  | 404    |
-| The signing secret cannot be read, or `app.resume` fails unexpectedly                                                   | 500    |
-| Anything else that is valid, including a retry or a pause already closed                                                | 200    |
+| Click or reply of a workspace outside `allowedTeamIds`, not bound to its pause, or of a person who may not answer       | 403    |
+| The signing secret cannot be read, or the answer could not be recorded                                                  | 500    |
+| The answer is not recorded within `ackWithin` (2.5 seconds); it goes on, and Slack's retry joins it                     | 503    |
+| Anything else that is valid: an answer recorded, a retry, a pause closed or gone, an answer the pause cannot take       | 200    |
 
 ## How does @agboss/slack bind a click to its pause?
 
@@ -151,7 +158,8 @@ A click answers one pause and nothing else. The listener finds the pause by the 
 
 - **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, so the pause's `permitAnswer` decides who may answer. `allowedTeamIds` limits it to workspaces, and an envelope team that differs from the user's team is refused.
 - **Retries:** a Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once; two listeners racing for one pause are settled by the core, and the second sees it closed.
-- **Slow answers:** an answer slower than 2.5 seconds (`ackWithin`) is acknowledged with 200 and finishes in the listener's in-flight set.
+- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is closed, they may not answer it, the reply cannot be read, or the pause does not take that answer. A click that could not be recorded asks them to press again. A message that cannot be sent is logged as `slack.tell-failed`.
+- **Slow answers:** an answer not recorded within 2.5 seconds (`ackWithin`) gets a 503, never a 200, and finishes in the listener's in-flight set.
 - **Logs:** no token, signing secret, request body or message text is logged.
 
 ## How does @agboss/slack keep a card true?
@@ -169,17 +177,17 @@ The listeners take `clock` and `logger` from the application (`app.resolve(Clock
 
 ## Which metrics and traces does @agboss/slack report?
 
-Both listeners tell the application's meter of each delivery once, through the core's `reportChannelInbound`: the channel (`channelName`, or `slack`), the transport (`webhook` or `socket`), the outcome and the seconds from its arrival until its answer settled. No payload, id or person is reported, and an application without a `meterProvider` records nothing.
+Both listeners tell the application's meter of each delivery once, through the core's `reportChannelInbound`: the channel (`channelName`, or `slack`; the core counts a name the application did not declare as `unknown`), the transport (`webhook` or `socket`), the outcome and the seconds from its arrival until its answer settled. No payload, id or person is reported, and an application without a `meterProvider` records nothing.
 
-| Outcome        | Deliveries                                                                                                                        |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `accepted`     | The pause was resumed                                                                                                             |
-| `duplicate`    | A retry of a payload this process has handled or is handling, or a pause already answered                                         |
-| `ignored`      | Nothing to answer: the URL challenge, another event, an unknown pause or button, an unreadable reply or body, a body over the cap |
-| `unauthorized` | A signature, workspace, message or person that is refused                                                                         |
-| `failed`       | A failure of the application or of reading the signing secret                                                                     |
+| Outcome        | Deliveries                                                                                                                                                  |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted`     | The answer was recorded, whatever the run does later                                                                                                        |
+| `duplicate`    | A retry of a payload this process has handled or is handling, or a pause already answered                                                                   |
+| `ignored`      | Nothing to answer: the URL challenge, another event, an unknown pause or button, an answer the pause does not take, an unreadable body, a body over the cap |
+| `unauthorized` | A signature, workspace, message or person that is refused                                                                                                   |
+| `failed`       | A failure of the application or of reading the signing secret                                                                                               |
 
-A `traceparent` (and `tracestate`) header on a webhook request is handed to `app.resume` as `traceContext`, so the resume joins that trace. Slack sends none itself; a proxy or collector in front of the route may. Socket Mode envelopes carry no HTTP headers, so they have none.
+A `traceparent` (and `tracestate`) header on a webhook request is handed to `app.enqueueResume` as `traceContext`, so the resume joins that trace. Slack sends none itself; a proxy or collector in front of the route may. Socket Mode envelopes carry no HTTP headers, so they have none.
 
 ## What are the limits of @agboss/slack?
 

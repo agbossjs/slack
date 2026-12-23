@@ -1,4 +1,4 @@
-import type { PauseActor } from "@agboss/core";
+import type { PauseActor, ResumeOptions, ResumeRequest } from "@agboss/core";
 import {
   TRANSPORT_PAUSE,
   TransportDelivery,
@@ -11,7 +11,12 @@ import {
 } from "@agboss/core/testing/contracts";
 import type { VirtualClock } from "@agboss/core/testing";
 import { minutes } from "@agboss/core/units";
-import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
+import {
+  SlackChannel,
+  slackWebhookListener,
+  startSlackSocketMode,
+  type SlackPauseApp,
+} from "../src/index.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
@@ -34,8 +39,15 @@ const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED
 
 const ASK = { input: { amount: 10 }, trail: [] };
 
+/** The contract's fake application records an answer in `resume` only (agbossjs/agboss#1520); the transport queues it. */
+const queueing = (app: ChannelTransportApp): SlackPauseApp => ({
+  enqueueResume: (request: ResumeRequest, options?: ResumeOptions) => app.resume(request, options),
+  listPauses: (query) => app.listPauses(query),
+  resolve: (token) => app.resolve(token),
+});
+
 async function slackHarness(
-  app: ChannelTransportApp,
+  app: SlackPauseApp,
   clock: VirtualClock,
 ): Promise<ChannelTransportHarness> {
   const slack = new FakeSlack();
@@ -47,6 +59,7 @@ async function slackHarness(
   slack.nextTs = CARD.ts;
   const sent = await channel.send({ ...ASK, pauseId: TRANSPORT_PAUSE });
   const listener = slackWebhookListener(app, {
+    api,
     channelName: CONTRACT_CHANNEL_NAME,
     signingSecret: SIGNING_SECRET,
   });
@@ -111,5 +124,5 @@ async function slackHarness(
 channelTransportContract({
   name: "Slack",
   replayWindow: minutes(5),
-  harness: ({ app, clock }) => slackHarness(app, clock),
+  harness: ({ app, clock }) => slackHarness(queueing(app), clock),
 });

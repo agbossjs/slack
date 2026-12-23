@@ -5,6 +5,7 @@
  * `timeoutMS`: 3 x the shard's dry-run overhead, 15 s: the dry run is about 2 s, and a mutant that spins the event loop must not cost minutes (agbossjs/agboss#1367).
  */
 const WEBHOOK = "tests/slack-webhook.test.ts";
+const ANSWERS = "tests/slack-answers.test.ts";
 const SOCKET = "tests/slack-socket-mode.test.ts";
 const CONTRACT = "tests/slack-channel.contract.test.ts";
 const REPORT = "tests/slack-inbound-report.test.ts";
@@ -23,10 +24,12 @@ export const SHARDS = {
       "src/dispatch/*.ts",
       "src/support/once-ledger.ts",
       "src/support/services.ts",
+      "src/support/pause-app.ts",
       "src/webhook/*.ts",
     ],
     tests: [
       WEBHOOK,
+      ANSWERS,
       SOCKET,
       CONTRACT,
       REPORT,
@@ -39,7 +42,7 @@ export const SHARDS = {
   socket: {
     timeoutMS: 15_000,
     mutate: ["src/socket/*.ts"],
-    tests: [SOCKET, CONTRACT, REPORT],
+    tests: [SOCKET, ANSWERS, CONTRACT, REPORT],
   },
   // the card, the Web API client and the notices' once-per-delivery edits
   channel: {

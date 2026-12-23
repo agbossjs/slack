@@ -8,7 +8,7 @@ import { resolveSecret, type SecretSource } from "../support/secret.js";
 import type { SlackBlock } from "../blocks/slack-block.js";
 
 export interface SlackApiOptions {
-  /** `xoxb-…`, for `chat.postMessage` and `chat.update`. */
+  /** `xoxb-…`, for `chat.postMessage`, `chat.update` and `chat.postEphemeral`. */
   readonly botToken: SecretSource;
   /** `xapp-…` with `connections:write`, for Socket Mode only. */
   readonly appToken?: SecretSource;
@@ -29,6 +29,14 @@ export interface SlackMessage {
   readonly channel: string;
   readonly text: string;
   readonly blocks: readonly SlackBlock[];
+  readonly threadTs?: string;
+}
+
+/** A message only `user` sees, in `channel` or in one of its threads. */
+export interface SlackEphemeral {
+  readonly channel: string;
+  readonly user: string;
+  readonly text: string;
   readonly threadTs?: string;
 }
 
@@ -83,6 +91,16 @@ export class SlackApiClient {
       ts: ref.ts,
       text: message.text,
       blocks: message.blocks,
+    });
+  }
+
+  /** `chat.postEphemeral`: says something to one person. */
+  async postEphemeral(message: SlackEphemeral): Promise<void> {
+    await this.#call("chat.postEphemeral", this.#options.botToken, {
+      channel: message.channel,
+      user: message.user,
+      text: message.text,
+      thread_ts: message.threadTs, // left out of the JSON when undefined
     });
   }
 

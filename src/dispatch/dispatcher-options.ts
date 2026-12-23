@@ -1,8 +1,11 @@
 import type { SlackButton } from "../blocks/slack-button.js";
+import type { SlackApiClient } from "../client/slack-api.js";
 import type { SlackLogger } from "../support/logger.js";
 
 /** What the webhook listener and Socket Mode share: who may answer which pause, and how. */
 export interface SlackInboundOptions {
+  /** Tells a person why their answer was not taken, in a message only they see (`chat.postEphemeral`, scope `chat:write`). */
+  readonly api: SlackApiClient;
   /** The answers a card offers, as `SlackChannelOptions.buttons`; default Approve / Reject. */
   readonly buttons?: readonly SlackButton[];
   /**
