@@ -45,7 +45,12 @@ const click = () => {
     Math.floor(clock.now().getTime() / 1000),
     "application/x-www-form-urlencoded",
   );
-  return { method: "POST", url: "/slack", headers, body: String(body) };
+  return {
+    method: "POST",
+    url: "/slack",
+    headers: headers as IncomingHttpHeaders,
+    body: String(body),
+  };
 };
 
 describe("the listener as @agboss/core/http mounts it", () => {
