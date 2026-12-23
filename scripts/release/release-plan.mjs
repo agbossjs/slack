@@ -2,9 +2,9 @@
 // The release plan of @agboss/slack (agbossjs/agboss#1535), after agbossjs/postgres's (agbossjs/agboss#691):
 // what a release may publish, checked before anything is. The tag `slack-vX.Y.Z` is the package's
 // version; the train's order holds — the `@agboss/core` the package is built and tested against (its
-// devDependency, an exact version from npm: this repository installs the published core, never a
-// commit of it) is on npm and is the one the peer dependency names (`^X.Y.Z`); and the package is not
-// `private` (npm refuses to publish one). A publish refuses on any problem; a dry run (`--dry-run`, on
+// devDependency, an exact version from npm: a release is tested on the published core, never a
+// commit of it: `.agboss-version.json` must pin the registry's) is on npm and is the one
+// the peer dependency names (`^X.Y.Z`); and the package is not `private` (npm refuses to publish one). A publish refuses on any problem; a dry run (`--dry-run`, on
 // pull requests) prints them and stops only on those that do not depend on the release moment.
 //   node scripts/release/release-plan.mjs --tag slack-v0.1.3   # the publish job
 //   node scripts/release/release-plan.mjs --dry-run            # the dry run
@@ -32,13 +32,14 @@ export function versionOfTag(tag, name) {
  * Every problem of a release: `{ problem, isReleaseMoment }` — the second when it is expected before
  * the release moment (a dry run reports it and goes on). `tag` is `undefined` in a dry run.
  */
-export function releaseProblemsOf({ tag, pkg, publishedCoreVersions }) {
+export function releaseProblemsOf({ tag, pkg, pin, publishedCoreVersions }) {
   const problems = [];
   const add = (problem, isReleaseMoment = false) => problems.push({ problem, isReleaseMoment });
   if (!VERSION.test(pkg.version)) add(`package.json version ${pkg.version} is not X.Y.Z`);
   if (tag !== undefined && versionOfTag(tag, pkg.name) !== pkg.version)
     add(`the tag ${tag} is not ${tagPrefixOf(pkg.name)}${pkg.version}, the package's version`);
   coreProblemsOf(pkg, publishedCoreVersions, add);
+  pinProblemsOf(pkg, pin, add);
   if (pkg.private === true) add("package.json says private: true: npm refuses to publish it", true);
   return problems;
 }
@@ -56,6 +57,18 @@ function coreProblemsOf(pkg, publishedCoreVersions, add) {
     );
   if (core !== undefined && !publishedCoreVersions.includes(core))
     add(`@agboss/core@${core} is not on npm: publish the core first`, true);
+}
+
+/** The pin (`.agboss-version.json`) is the published core the package is tested on, not a commit. */
+function pinProblemsOf(pkg, pin, add) {
+  const core = pkg.devDependencies?.["@agboss/core"];
+  if (pin.source !== "registry")
+    add(
+      `.agboss-version.json takes @agboss/core from ${pin.source ?? "a commit"}: pin the published core first (node scripts/pin-framework.mjs --registry ${String(core)})`,
+      true,
+    );
+  else if (pin.version !== core)
+    add(`.agboss-version.json pins @agboss/core ${String(pin.version)}, not ${String(core)}`, true);
 }
 
 /** The problems that stop this run: all of them for a publish, only the timeless ones for a dry run. */
@@ -85,7 +98,13 @@ function main(args) {
   const tag = at === -1 ? undefined : args[at + 1];
   if (!isDryRun && tag === undefined) throw new Error("--tag slack-vX.Y.Z or --dry-run");
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  const problems = releaseProblemsOf({ tag, pkg, publishedCoreVersions: publishedCoreVersions() });
+  const pin = JSON.parse(readFileSync(join(ROOT, ".agboss-version.json"), "utf8"));
+  const problems = releaseProblemsOf({
+    tag,
+    pkg,
+    pin,
+    publishedCoreVersions: publishedCoreVersions(),
+  });
   for (const { problem, isReleaseMoment } of problems)
     console.log(
       `[release-plan] ${isDryRun && isReleaseMoment ? "at release:" : "problem:"} ${problem}`,
