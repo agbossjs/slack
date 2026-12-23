@@ -6,7 +6,7 @@ export class SlackConfigError extends Error {
   }
 }
 
-/** A Slack Web API call failed. `code` is Slack's own error code (`channel_not_found`) or `http_<status>`. */
+/** A Slack Web API call failed. `code` is Slack's own error code (`channel_not_found`), `http_<status>` or `timeout`. */
 export class SlackApiError extends Error {
   constructor(
     readonly method: string,

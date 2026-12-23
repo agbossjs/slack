@@ -42,11 +42,18 @@ export const SHARDS = {
   // the card, the Web API client and the notices' once-per-delivery edits
   channel: {
     timeoutMS: 15_000,
-    mutate: ["src/channel/*.ts", "src/blocks/*.ts", "src/client/*.ts", "src/support/secret.ts"],
+    mutate: [
+      "src/channel/*.ts",
+      "src/blocks/*.ts",
+      "src/client/*.ts",
+      "src/support/secret.ts",
+      "src/support/time-limit.ts",
+    ],
     tests: [
       "tests/slack-channel.test.ts",
       "tests/slack-api.test.ts",
       "tests/slack-card.test.ts",
+      "tests/slack-card-fields.test.ts",
       CONTRACT,
     ],
   },

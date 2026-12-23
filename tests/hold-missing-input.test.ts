@@ -3,12 +3,7 @@ import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { days } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  SlackChannel,
-  slackWebhookListener,
-  startSlackSocketMode,
-  type SlackApiClient,
-} from "../src/index.js";
+import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
 import { CHANNEL_NAME, FakeApp, PAUSE, TENANT } from "./support/fake-app.js";
 import { FakeSlack, actionsOf } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
@@ -16,6 +11,9 @@ import { SIGNING_SECRET, replyEvent, signedRequest } from "./support/signed.js";
 
 // #1571: the hold policy's ask for a node's missing required input — a pause of the built-in HoldMissingInputTask
 // that a person answers with the value, in words, in the thread of the card. It has no answer a button could carry
+let slack: FakeSlack;
+let clock: VirtualClock;
+
 @Channel({
   name: CHANNEL_NAME,
   description: "Asks for a missing node input in Slack",
@@ -23,8 +21,9 @@ import { SIGNING_SECRET, replyEvent, signedRequest } from "./support/signed.js";
   ttl: days(1),
 })
 class MissingInputSlack extends SlackChannel<HoldMissingInputTask> {
-  constructor(api: SlackApiClient) {
-    super({ api, channel: "C100", buttons: [] });
+  // no parameters: a `@Channel` without `deps` is built by the container with none
+  constructor() {
+    super({ api: slack.api(clock), channel: "C100" });
   }
 }
 
@@ -47,8 +46,6 @@ const RESUMED = {
   options: { tenantId: TENANT, actor: { id: "U_REPLIER", orgId: "T_ACME" } },
 };
 
-let clock: VirtualClock;
-let slack: FakeSlack;
 let app: FakeApp;
 
 beforeEach(() => {
@@ -59,7 +56,7 @@ beforeEach(() => {
 
 /** Posts the card and gives the reply a person writes in its thread. */
 async function replyInThread(text: string): Promise<Record<string, unknown>> {
-  const sent = await new MissingInputSlack(slack.api(clock)).send(ASK as never);
+  const sent = await new MissingInputSlack().send(ASK as never);
   const [channel, ts] = ((sent as { externalRef?: string }).externalRef ?? "").split(":");
   return replyEvent(text, { channel, thread_ts: ts });
 }
@@ -72,18 +69,16 @@ const post = (event: Record<string, unknown>) =>
 
 describe("the ask for a missing input (HoldMissingInputTask, #1571)", () => {
   it("renders the node and every expected field — slot, shape and producers — in the card, with no buttons", async () => {
-    await new MissingInputSlack(slack.api(clock)).send(ASK as never);
+    await new MissingInputSlack().send(ASK as never);
     const body = slack.callsTo("chat.postMessage")[0]?.body ?? {};
     const blocks = body.blocks as { type: string; text?: { text: string } }[];
     const section = blocks.find((block) => block.type === "section")?.text?.text;
     expect(section?.split("\n")).toStrictEqual([
       "*workflow:* refund-flow",
       "*node:* pay",
-      '*fields:* ["amount","currency"]',
-      `*expected:* ${JSON.stringify([
-        { field: "amount", slot: "pay.amount", dtoName: "Money", producers: ["quote"] },
-        { field: "currency", slot: "pay.currency", dtoName: "Text", producers: ["quote", "fx"] },
-      ])}`,
+      "*amount:* Money (slot pay.amount, from quote)",
+      "*currency:* Text (slot pay.currency, from quote, fx)",
+      'To answer, reply in this thread with JSON: {"amount": …, "currency": …}',
     ]);
     expect(actionsOf(body)).toStrictEqual([]);
   });

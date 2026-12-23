@@ -94,9 +94,11 @@ function actionOf(payload: JsonObject): SlackInbound {
   return { kind: "action", ...click, ...person, message };
 }
 
-/** A plain message of a person: no edit, join or other subtype, no bot. */
+/** A message of a person: plain, or a thread reply "also sent to the channel"; no edit, join or other subtype, no bot. */
 const isPersonsMessage = (event: JsonObject): boolean =>
-  event.type === "message" && event.subtype === undefined && event.bot_id === undefined;
+  event.type === "message" &&
+  (event.subtype === undefined || event.subtype === "thread_broadcast") &&
+  event.bot_id === undefined;
 
 /** A message event that is a person's reply inside a thread; `undefined` for anything else. */
 function threadedReplyOf(event: JsonObject):

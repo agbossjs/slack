@@ -44,6 +44,7 @@ The Slack app needs a bot token and a way to deliver clicks. Pick the HTTPS webh
 You declare the approval target and a `@Channel` class that extends `SlackChannel`, then give the application a listener. `@agboss/slack` 0.1.3 posts the card from `send`, and the listener resolves the click with `app.resume`. The example below was type-checked against the package's exports for 0.1.3.
 
 ```ts
+import { setTimeout } from "node:timers/promises";
 import { Channel, PauseRespondent, ToolApproval } from "@agboss/core";
 import { Text } from "@agboss/core/dto";
 import { minutes } from "@agboss/core/units";
@@ -66,7 +67,8 @@ export class RefundApproval {}
 // the runtime's time: the replay window and the Retry-After waits are read on it
 const clock: SlackClock = {
   now: () => new Date(),
-  sleep: (delay) => new Promise((done) => setTimeout(done, delay)),
+  // the signal ends a wait nobody needs any more: a call's time limit once Slack has answered
+  sleep: (delay, signal) => setTimeout(delay, undefined, { signal }).catch(() => undefined),
 };
 
 export const api = new SlackApiClient({
@@ -156,6 +158,8 @@ A click answers one pause and nothing else. The listener finds the pause by the 
 
 `SlackChannel` edits the card named by `event.externalRef`, which `send` returned as `<channelId>:<messageTs>`, once per `deliveryId`, so any pod can do it. A notice with no usable ref edits nothing and logs `slack.notice-without-card` at debug level: the card is never searched for or guessed. A send that `replaces` a pause takes the old card's buttons off only when this pod sent that card; another pod's old card is edited by that pause's own `onPauseClosed`.
 
+- **What it shows:** the first 10 fields of the pause's input, one line each, a value cut at 300 characters. A card that leaves fields out says how many ("and 2 more fields not shown"). Text of the input is escaped, so it cannot mention a person or a channel.
+- **A missing input:** the ask of the core's `HoldMissingInputTask` has one line per missing field and says how to answer in the thread. It has no Approve / Reject, because it needs a value.
 - **Titles and buttons:** `title` and `buttons` options change the card's title and its answers; an `@ExternalTask` lists its own `buttons`, which are passed to the channel and to both listeners.
 - **Where it posts:** `channel` is a Slack channel or user id, or a function of the ask's `assignees`.
 
@@ -171,6 +175,7 @@ The listeners take `clock` and `logger` from the application (`app.resolve(Clock
 - **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
 - **Socket Mode:** an envelope is acknowledged before its answer is applied, as Slack advises; an answer that then fails for a transient reason is logged (`slack.dispatch-failed`) and not redelivered.
 - **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).
+- **Time limit:** a Web API request that Slack does not answer within 30 seconds (`timeout`) fails with the code `timeout`. A `chat.postMessage` may have landed all the same, so the core's repeated send may post a second card.
 
 ## How is @agboss/slack tested?
 

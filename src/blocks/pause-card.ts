@@ -1,4 +1,6 @@
-import { clip, escapeMrkdwn } from "./mrkdwn.js";
+import { missingInputFacts, missingInputOf } from "./missing-input.js";
+import { clip, clipMrkdwn } from "./mrkdwn.js";
+import { asObject } from "../support/json.js";
 import type { SlackBlock } from "./slack-block.js";
 import type { SlackButton } from "./slack-button.js";
 
@@ -20,34 +22,65 @@ export interface Card {
 }
 
 const MAX_FIELDS = 10;
+const MAX_KEY = 100;
 const MAX_VALUE = 300;
+const MAX_PEOPLE = 20;
+/** Slack takes 3000 characters in a section. */
 const MAX_SECTION = 2900;
-const USER_ID = /^[UW][A-Z0-9]{2,}$/;
+const USER_ID = /^[UW][A-Z0-9]{2,20}$/;
 
 const valueText = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
 
+const fieldLine = ([key, value]: readonly [string, unknown]): string =>
+  `*${clipMrkdwn(key, MAX_KEY)}:* ${clipMrkdwn(valueText(value), MAX_VALUE)}`;
+
 function fieldLines(input: unknown): string[] {
-  if (typeof input !== "object" || input === null || Array.isArray(input))
-    return [escapeMrkdwn(clip(valueText(input), MAX_VALUE))];
-  return Object.entries(input)
-    .slice(0, MAX_FIELDS)
-    .map(
-      ([key, value]) =>
-        `*${escapeMrkdwn(key)}:* ${escapeMrkdwn(clip(valueText(value), MAX_VALUE))}`,
-    );
+  const missing = missingInputOf(input);
+  if (missing !== undefined) return missingInputFacts(missing).map(fieldLine);
+  const fields = asObject(input);
+  return fields === undefined
+    ? [clipMrkdwn(valueText(input), MAX_VALUE)]
+    : Object.entries(fields).map(fieldLine);
 }
 
-function bodyOf(view: CardView): string {
-  const lines = fieldLines(view.input);
-  if (view.toolCall !== undefined) {
-    const summary = view.toolCall.summary === undefined ? "" : ` — ${view.toolCall.summary}`;
-    lines.unshift(escapeMrkdwn(clip(`Tool: ${view.toolCall.tool}${summary}`, MAX_VALUE)));
+const hiddenLine = (count: number): string =>
+  `_and ${String(count)} more field${count === 1 ? "" : "s"} not shown_`;
+
+/** The first lines that fit in `room` characters, whole, and how many do not: a card never hides a field in silence. */
+function fitted(lines: readonly string[], room: number): string[] {
+  const shown: string[] = [];
+  let left = room;
+  for (const line of lines.slice(0, MAX_FIELDS)) {
+    left -= line.length + 1;
+    if (left < 0) break;
+    shown.push(line);
   }
-  const people = view.assignees?.filter((one) => USER_ID.test(one));
-  if (people !== undefined && people.length > 0)
-    lines.push(`For: ${people.map((id) => `<@${id}>`).join(" ")}`);
-  return clip(lines.join("\n"), MAX_SECTION) || " ";
+  const hidden = lines.length - shown.length;
+  return hidden === 0 ? shown : [...shown, hiddenLine(hidden)];
+}
+
+function toolLine(toolCall: CardContext["toolCall"]): string[] {
+  if (toolCall === undefined) return [];
+  const summary = toolCall.summary === undefined ? "" : ` — ${toolCall.summary}`;
+  return [clipMrkdwn(`Tool: ${toolCall.tool}${summary}`, MAX_VALUE)];
+}
+
+function peopleLine(assignees: readonly string[] = []): string[] {
+  const people = assignees.filter((one) => USER_ID.test(one));
+  if (people.length === 0) return [];
+  const named = people.slice(0, MAX_PEOPLE).map((id) => `<@${id}>`);
+  const others = people.length - named.length;
+  return [`For: ${named.join(" ")}${others === 0 ? "" : ` and ${String(others)} more`}`];
+}
+
+function bodyOf(view: CardView, hint: string | undefined): string {
+  const head = toolLine(view.toolCall);
+  const tail = hint === undefined ? [] : [clipMrkdwn(hint, MAX_VALUE)];
+  tail.push(...peopleLine(view.assignees));
+  const around = [...head, hiddenLine(Number.MAX_SAFE_INTEGER), ...tail].join("\n").length + 1;
+  const fields = fitted(fieldLines(view.input), MAX_SECTION - around);
+  return [...head, ...fields, ...tail].join("\n") || " ";
 }
 
 const buttonOf = (pauseId: string, button: SlackButton): SlackBlock => ({
@@ -59,7 +92,7 @@ const buttonOf = (pauseId: string, button: SlackButton): SlackBlock => ({
 });
 
 /**
- * The card of a pause: its title, what it asks, a status line when there is one, and — while the
+ * The card of a pause: its title, what it asks (and how many fields it leaves out), a status line when there is one, and — while the
  * pause can still be answered — the buttons. A card with no buttons is final.
  */
 export function pauseCard(
@@ -68,11 +101,13 @@ export function pauseCard(
     readonly pauseId: string;
     readonly buttons: readonly SlackButton[];
     readonly status?: string;
+    /** How the pause is answered when no button does it: a line of plain text after the fields. */
+    readonly hint?: string;
   },
 ): Card {
   const blocks: SlackBlock[] = [
     { type: "header", text: { type: "plain_text", text: clip(view.title, 150) } },
-    { type: "section", text: { type: "mrkdwn", text: bodyOf(view) } },
+    { type: "section", text: { type: "mrkdwn", text: bodyOf(view, extras.hint), verbatim: true } },
   ];
   if (extras.status !== undefined)
     blocks.push({
@@ -84,5 +119,5 @@ export function pauseCard(
       type: "actions",
       elements: extras.buttons.map((button) => buttonOf(extras.pauseId, button)),
     });
-  return { text: clip(view.title, 150), blocks };
+  return { text: clipMrkdwn(view.title, 150), blocks };
 }
