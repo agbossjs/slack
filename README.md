@@ -163,6 +163,20 @@ A click answers one pause and nothing else. The listener finds the pause by the 
 
 The listeners take `clock` and `logger` from the application (`app.resolve(Clock)` and `app.resolve(Logger)`) unless the options name their own. The replay window and every wait are read on that clock. Under `testWith` and in production it is the runtime's clock; an eval pins the business clock to an arbitrary date, so there pass `clock` explicitly. `SlackChannel` has no application to ask, so its `logger` option defaults to silent.
 
+## Which metrics and traces does @agboss/slack report?
+
+Both listeners tell the application's meter of each delivery once, through the core's `reportChannelInbound`: the channel (`channelName`, or `slack`), the transport (`webhook` or `socket`), the outcome and the seconds from its arrival until its answer settled. No payload, id or person is reported, and an application without a `meterProvider` records nothing.
+
+| Outcome        | Deliveries                                                                                                                        |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted`     | The pause was resumed                                                                                                             |
+| `duplicate`    | A retry of a payload this process has handled or is handling, or a pause already answered                                         |
+| `ignored`      | Nothing to answer: the URL challenge, another event, an unknown pause or button, an unreadable reply or body, a body over the cap |
+| `unauthorized` | A signature, workspace, message or person that is refused                                                                         |
+| `failed`       | A failure of the application or of reading the signing secret                                                                     |
+
+A `traceparent` (and `tracestate`) header on a webhook request is handed to `app.resume` as `traceContext`, so the resume joins that trace. Slack sends none itself; a proxy or collector in front of the route may. Socket Mode envelopes carry no HTTP headers, so they have none.
+
 ## What are the limits of @agboss/slack?
 
 `@agboss/slack` 0.1.3 keeps its memory in the process and relies on the core for what must hold across pods, so a few things are by design. Each limit below is a constant or an option in the source, and none of them is hidden by a retry.

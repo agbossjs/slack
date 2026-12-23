@@ -2,6 +2,7 @@ import { seconds } from "@agboss/core/units";
 import type { SlackClock } from "../support/clock.js";
 import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
+import type { InboundOrigin } from "../dispatch/inbound-origin.js";
 import { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
 import { errorName } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
@@ -11,6 +12,7 @@ import { SignatureVerdict, verifySlackSignature } from "../signing/slack-signatu
 import {
   headerOf,
   payloadOf,
+  traceContextOf,
   type SlackWebhookRequest,
   type SlackWebhookResponse,
 } from "./webhook-request.js";
@@ -52,45 +54,74 @@ const DEFAULT_MAX_BODY_BYTES = 1_048_576;
  * Signed HTTPS webhooks: Slack's v0 signature over the raw body is checked first (constant time,
  * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. An
  * answer that takes longer than Slack's 3 seconds is acknowledged with 200 and finishes in the
- * listener's own in-flight set; Slack's retry of it is recognised and not applied twice.
+ * listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
+ * is told to the inbound metric once: what is refused before it is dispatched here, the rest by the
+ * dispatcher when its answer has settled.
  */
 export function slackWebhookListener(
   app: SlackPauseApp,
   options: SlackWebhookOptions,
 ): SlackWebhookListener {
-  const { clock, logger } = servicesOf(app, options);
-  const dispatcher = new SlackDispatcher(app, options, logger);
+  const services = servicesOf(app, options);
+  const { clock, logger } = services;
+  const dispatcher = new SlackDispatcher(app, options, services);
   const maxBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const answer = async (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
-    if (Buffer.byteLength(request.body) > maxBytes) return { status: 413 };
-    const verdict = verifySlackSignature({
-      // Stryker disable next-line StringLiteral: the setting's name only words an error the handler turns into a bare 500
-      signingSecret: await resolveSecret(options.signingSecret, "the signing secret"),
-      timestamp: headerOf(request, "x-slack-request-timestamp"),
-      signature: headerOf(request, "x-slack-signature"),
-      rawBody: request.body,
-      now: clock.now(),
-    });
+  const answer = async (
+    request: SlackWebhookRequest,
+    origin: InboundOrigin,
+  ): Promise<SlackWebhookResponse> => {
+    if (Buffer.byteLength(request.body) > maxBytes) {
+      dispatcher.report(DispatchOutcome.Ignored, origin);
+      return { status: 413 };
+    }
+    const verdict = await verdictOf(request, options.signingSecret, clock);
     if (verdict !== SignatureVerdict.Valid) {
       logger.warn("slack.webhook-rejected", { verdict });
+      dispatcher.report(DispatchOutcome.Forbidden, origin);
       return { status: 401 };
     }
     const read = payloadOf(request);
-    if (read.kind === "challenge")
-      return { status: 200, body: read.challenge, contentType: "text/plain" };
-    if (read.kind === "unreadable") return { status: 400 };
-    const outcome = await within(dispatcher.dispatch(read.inbound), clock, options);
+    if (read.kind !== "inbound") {
+      dispatcher.report(DispatchOutcome.Ignored, origin);
+      return read.kind === "unreadable"
+        ? { status: 400 }
+        : { status: 200, body: read.challenge, contentType: "text/plain" };
+    }
+    const work = dispatcher.dispatch(read.inbound, {
+      ...origin,
+      traceContext: traceContextOf(request),
+    });
+    const outcome = await within(work, clock, options);
     return { status: STATUS[outcome] };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
-  const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> =>
-    answer(request).catch((error: unknown) => {
+  const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
+    const origin: InboundOrigin = { transport: "webhook", receivedAt: clock.now() };
+    return answer(request, origin).catch((error: unknown) => {
       logger.warn("slack.webhook-failed", {
         error: errorName(error),
       });
+      dispatcher.report(DispatchOutcome.Failed, origin);
       return { status: 500 };
     });
+  };
   return { handler, settled: () => dispatcher.settled() };
+}
+
+/** Whether the request is Slack's own and fresh: the signature over its raw body, the timestamp on `clock`. */
+async function verdictOf(
+  request: SlackWebhookRequest,
+  secret: SecretSource,
+  clock: SlackClock,
+): Promise<SignatureVerdict> {
+  return verifySlackSignature({
+    // Stryker disable next-line StringLiteral: the setting's name only words an error the handler turns into a bare 500
+    signingSecret: await resolveSecret(secret, "the signing secret"),
+    timestamp: headerOf(request, "x-slack-request-timestamp"),
+    signature: headerOf(request, "x-slack-signature"),
+    rawBody: request.body,
+    now: clock.now(),
+  });
 }
 
 /** The outcome of `work`, or `Resumed` once the ack budget has passed: the answer goes on in the background. */

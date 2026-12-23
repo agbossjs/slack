@@ -7,6 +7,7 @@
 const WEBHOOK = "tests/slack-webhook.test.ts";
 const SOCKET = "tests/slack-socket-mode.test.ts";
 const CONTRACT = "tests/slack-channel.contract.test.ts";
+const REPORT = "tests/slack-inbound-report.test.ts";
 
 export const SHARDS = {
   // request signing and the replay window
@@ -28,6 +29,7 @@ export const SHARDS = {
       WEBHOOK,
       SOCKET,
       CONTRACT,
+      REPORT,
       "tests/slack-inbound.test.ts",
       "tests/slack-ledger-lookup.test.ts",
       "tests/slack-webhook-request.test.ts",
@@ -37,7 +39,7 @@ export const SHARDS = {
   socket: {
     timeoutMS: 15_000,
     mutate: ["src/socket/*.ts"],
-    tests: [SOCKET, CONTRACT],
+    tests: [SOCKET, CONTRACT, REPORT],
   },
   // the card, the Web API client and the notices' once-per-delivery edits
   channel: {

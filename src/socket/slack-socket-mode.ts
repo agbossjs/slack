@@ -31,13 +31,13 @@ export function startSlackSocketMode(
   app: SlackPauseApp,
   options: SlackSocketModeOptions,
 ): SlackSocketModeHandle {
-  const { clock, logger } = servicesOf(app, options);
+  const services = servicesOf(app, options);
   const supervisor = new SocketSupervisor({
     api: options.api,
-    dispatcher: new SlackDispatcher(app, options, logger),
-    clock,
+    dispatcher: new SlackDispatcher(app, options, services),
+    clock: services.clock,
     sockets: options.sockets ?? platformWebSocket,
-    logger,
+    logger: services.logger,
   });
   supervisor.start();
   return { stop: () => supervisor.stop() };

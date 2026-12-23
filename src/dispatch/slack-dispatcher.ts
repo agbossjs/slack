@@ -1,18 +1,27 @@
-import { AllowInProcessState, PauseError, PauseStatus, type ResumeRequest } from "@agboss/core";
+import {
+  AllowInProcessState,
+  PauseError,
+  PauseStatus,
+  type ResumeRequest,
+  type W3CTraceContext,
+} from "@agboss/core";
 import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
 import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
-import type { SlackLogger } from "../support/logger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
+import type { SlackServices } from "../support/services.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
+import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
 import { findByExternalRef, findByPauseId, type FoundPause } from "./pause-lookup.js";
 import type { SlackInbound } from "./slack-inbound.js";
 
 type Verified = Exclude<SlackInbound, { kind: "ignore" | "invalid" }>;
 
 const DEFAULT_MEMORY = 2048;
+/** The channel the inbound metric names when the listener was not told its `channelName`. */
+const DEFAULT_CHANNEL = "slack";
 
 /** What the core's refusal of a resume means for the payload that caused it; `undefined`: not a refusal. */
 function outcomeOfRefusal(error: unknown): DispatchOutcome | undefined {
@@ -30,38 +39,58 @@ function outcomeOfRefusal(error: unknown): DispatchOutcome | undefined {
  * Mode answer pauses through. A click is bound to the pause it answers: its button is one the card
  * offered, the pause is open, asked through this Slack channel, and its `externalRef` is exactly the
  * message the click came from. A payload seen before (Slack's retry, a redelivered envelope) is
- * answered from memory; two listeners racing for one pause are settled by the core (`Closed`).
+ * answered from memory; two listeners racing for one pause are settled by the core (`Closed`). Every
+ * delivery is told to the inbound metric once, when it has settled (#1612).
  */
 @AllowInProcessState({ reason: "Bounded per-pod retry-deduplication cache of handled payloads" })
 export class SlackDispatcher {
   readonly #app: SlackPauseApp;
   readonly #options: SlackInboundOptions;
-  readonly #logger: SlackLogger;
+  readonly #services: SlackServices;
   readonly #seen: OnceLedger<DispatchOutcome>;
   readonly #inFlight = new Set<Promise<unknown>>();
 
-  constructor(app: SlackPauseApp, options: SlackInboundOptions, logger: SlackLogger) {
+  constructor(app: SlackPauseApp, options: SlackInboundOptions, services: SlackServices) {
     this.#app = app;
     this.#options = options;
-    this.#logger = logger;
+    this.#services = services;
     this.#seen = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
   }
 
-  /** Handles one payload; never rejects. */
-  dispatch(inbound: SlackInbound): Promise<DispatchOutcome> {
-    if (inbound.kind === "invalid") return Promise.resolve(DispatchOutcome.Forbidden);
-    if (inbound.kind === "ignore") return Promise.resolve(DispatchOutcome.Ignored);
+  /** Handles one payload and reports it; never rejects. */
+  dispatch(inbound: SlackInbound, origin: InboundOrigin): Promise<DispatchOutcome> {
+    if (inbound.kind === "invalid")
+      return Promise.resolve(this.report(DispatchOutcome.Forbidden, origin));
+    if (inbound.kind === "ignore")
+      return Promise.resolve(this.report(DispatchOutcome.Ignored, origin));
+    // the ledger calls the work at once or not at all: not called, this delivery repeats an earlier one
+    let isRepeat = true;
+    const handle = (): Promise<DispatchOutcome> => {
+      isRepeat = false;
+      return this.#handle(inbound, origin.traceContext);
+    };
     const work = this.#seen
-      .run(inbound.key, () => this.#handle(inbound), isSettled)
+      .run(inbound.key, handle, isSettled)
       .catch((error: unknown) => {
-        this.#logger.warn("slack.dispatch-failed", {
+        this.#services.logger.warn("slack.dispatch-failed", {
           error: errorName(error),
         });
         return DispatchOutcome.Failed;
+      })
+      .then((outcome) => {
+        this.report(isRepeat ? DispatchOutcome.Duplicate : outcome, origin);
+        return outcome;
       });
     this.#inFlight.add(work);
     void work.finally(() => this.#inFlight.delete(work));
     return work;
+  }
+
+  /** Tells the inbound metric of a delivery that ended as `outcome`, here or before it was dispatched; gives it back. */
+  report(outcome: DispatchOutcome, origin: InboundOrigin): DispatchOutcome {
+    const channel = this.#options.channelName ?? DEFAULT_CHANNEL;
+    reportInbound(this.#app, this.#services.clock, channel, origin, outcome);
+    return outcome;
   }
 
   /** Resolves when every payload dispatched so far has settled: wait for it before `app.close()`. */
@@ -69,7 +98,10 @@ export class SlackDispatcher {
     while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
   }
 
-  async #handle(inbound: Verified): Promise<DispatchOutcome> {
+  async #handle(
+    inbound: Verified,
+    traceContext: W3CTraceContext | undefined,
+  ): Promise<DispatchOutcome> {
     if (!this.#teamAllowed(inbound)) return DispatchOutcome.Forbidden;
     const found = await this.#find(inbound);
     if (found === undefined)
@@ -79,7 +111,11 @@ export class SlackDispatcher {
     const request = this.#requestOf(inbound, found.pauseId);
     if (request === undefined) return DispatchOutcome.Ignored;
     try {
-      await this.#app.resume(request, { tenantId: found.tenantId, actor: inbound.actor });
+      await this.#app.resume(request, {
+        tenantId: found.tenantId,
+        actor: inbound.actor,
+        ...(traceContext === undefined ? {} : { traceContext }),
+      });
       return DispatchOutcome.Resumed;
     } catch (error) {
       const refused = outcomeOfRefusal(error);
