@@ -1,7 +1,7 @@
 import { seconds } from "@agboss/core/units";
 import type { SlackApiClient } from "../client/slack-api.js";
 import type { SlackDispatcher } from "../dispatch/slack-dispatcher.js";
-import { inboundOf } from "../dispatch/slack-inbound.js";
+import { inboundOf, type SlackInbound } from "../dispatch/slack-inbound.js";
 import type { SlackClock } from "../support/clock.js";
 import type { SlackLogger } from "../support/logger.js";
 import { errorName } from "../support/logger.js";
@@ -21,6 +21,10 @@ export interface SupervisorDeps {
 const HELLO_TIMEOUT = seconds(10);
 const MAX_BACKOFF_SECONDS = 30;
 const ANSWERED_TYPES = new Set(["events_api", "interactive"]);
+
+/** What an envelope asks; one of a type this package does not answer (a slash command), or with no payload, asks nothing. */
+const inboundIn = ({ type, payload }: Envelope): SlackInbound =>
+  ANSWERED_TYPES.has(type) && payload !== undefined ? inboundOf(payload) : { kind: "ignore" };
 
 /**
  * Keeps one Socket Mode connection alive, from this process outwards (no inbound port): opens it,
@@ -52,9 +56,9 @@ export class SocketSupervisor implements ConnectionHandlers {
 
   onEnvelope(connection: SocketConnection, envelope: Envelope): void {
     if (this.#stopping.signal.aborted) return;
+    const receivedAt = this.#deps.clock.now();
     connection.ack(envelope.id);
-    if (ANSWERED_TYPES.has(envelope.type) && envelope.payload !== undefined)
-      void this.#deps.dispatcher.dispatch(inboundOf(envelope.payload));
+    void this.#deps.dispatcher.dispatch(inboundIn(envelope), { transport: "socket", receivedAt });
   }
 
   onDisconnect(connection: SocketConnection, reason: string | undefined): void {
