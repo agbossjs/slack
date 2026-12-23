@@ -6,6 +6,7 @@ const shard = chosenShard();
 
 export default defineConfig({
   test: {
+    setupFiles: ["@agboss/core/testing/setup", "./tests/support/channel-pauses.setup.ts"],
     include: [...shard.tests],
     exclude: ["node_modules/**"],
     expect: { requireAssertions: true },

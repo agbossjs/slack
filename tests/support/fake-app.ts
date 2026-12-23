@@ -2,17 +2,16 @@ import {
   PauseClosedReason,
   PauseError,
   PauseKind,
-  PauseRespondent,
   PauseStatus,
-  type ListedPause,
   type Page,
-  type PausesQuery,
   type ResumeOptions,
   type ResumeRequest,
 } from "@agboss/core";
+import type { ChannelPause, ChannelPauseQuery } from "@agboss/core/channel-transport";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import type { LogEntry } from "@agboss/core";
 import type { SlackPauseApp } from "../../src/index.js";
+import type { FakePauses } from "./channel-pauses.setup.js";
 
 export const PAUSE = "0123456789abcdef0123456789abcdef";
 export const OTHER_PAUSE = "fedcba9876543210fedcba9876543210";
@@ -25,41 +24,30 @@ export interface SeenResume {
   readonly options: ResumeOptions | undefined;
 }
 
-const listed = (pauseId: string, tenantId: string, externalRef: string): ListedPause => ({
+const found = (pauseId: string, tenantId: string, externalRef: string): ChannelPause => ({
   pauseId,
-  pauseKey: `${tenantId}:${pauseId.slice(0, 6)}`,
   tenantId,
   kind: PauseKind.Approval,
-  respondent: PauseRespondent.Delegate,
-  step: "clerk",
   target: "refund-approval",
   channel: CHANNEL_NAME,
   externalRef,
-  input: { amount: 10 },
-  trail: [],
-  childExecutionId: undefined,
-  itemIndex: undefined,
   status: PauseStatus.Pending,
-  rootExecutionId: "root-1",
-  threadId: "thread-1",
   askedAt: new Date("2026-01-05T09:00:00.000Z"),
 });
 
-/** Whether a listing's filters let `pause` through (open ones only unless a status is asked). */
-function matches(pause: ListedPause, query: PausesQuery | undefined): boolean {
-  if (query?.pauseId !== undefined && pause.pauseId !== query.pauseId) return false;
-  if (query?.externalRef !== undefined && pause.externalRef !== query.externalRef) return false;
-  const statuses = [query?.status ?? PauseStatus.Pending].flat();
-  return statuses.includes(pause.status);
-}
+/** Whether a lookup lets `pause` through: by its id whatever its status, else open ones only. */
+const matches = (pause: ChannelPause, { pauseId, externalRef }: ChannelPauseQuery): boolean =>
+  pauseId === undefined
+    ? pause.externalRef === externalRef && pause.status === PauseStatus.Pending
+    : pause.pauseId === pauseId;
 
-/** An application with tenanted pauses, answering `enqueueResume` and `listPauses` as the core does. */
-export class FakeApp implements SlackPauseApp {
+/** An application with tenanted pauses, answering `enqueueResume` and the lookup as the core does. */
+export class FakeApp implements SlackPauseApp, FakePauses {
   readonly seen: SeenResume[] = [];
-  readonly queries: (PausesQuery | undefined)[] = [];
-  readonly pauses: ListedPause[] = [
-    listed(PAUSE, TENANT, `${MESSAGE.channel}:${MESSAGE.ts}`),
-    listed(OTHER_PAUSE, "tenant-8", "C100:999.000"),
+  readonly queries: ChannelPauseQuery[] = [];
+  readonly pauses: ChannelPause[] = [
+    found(PAUSE, TENANT, `${MESSAGE.channel}:${MESSAGE.ts}`),
+    found(OTHER_PAUSE, "tenant-8", "C100:999.000"),
   ];
   /** Actors the target refuses. */
   readonly refused = new Set<string>(["U_REFUSED"]);
@@ -90,7 +78,7 @@ export class FakeApp implements SlackPauseApp {
     return this.services.resolve(token);
   }
 
-  listPauses(query?: PausesQuery): Promise<Page<ListedPause>> {
+  findPauses(query: ChannelPauseQuery): Promise<Page<ChannelPause>> {
     this.queries.push(query);
     return Promise.resolve({ items: this.pauses.filter((one) => matches(one, query)) });
   }

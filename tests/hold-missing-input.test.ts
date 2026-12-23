@@ -2,7 +2,7 @@ import { Channel, HoldMissingInputTask, PauseError, PauseStatus } from "@agboss/
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { days } from "@agboss/core/units";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
 import { CHANNEL_NAME, FakeApp, PAUSE, TENANT } from "./support/fake-app.js";
 import { FakeSlack, actionsOf } from "./support/fake-slack.js";
@@ -34,9 +34,22 @@ const ASK = {
     node: "pay",
     fields: ["amount", "currency"],
     expected: [
-      { field: "amount", slot: "pay.amount", dtoName: "Money", producers: ["quote"] },
-      { field: "currency", slot: "pay.currency", dtoName: "Text", producers: ["quote", "fx"] },
+      {
+        field: "amount",
+        slot: "pay.amount",
+        dtoName: "Money",
+        description: "value: how much",
+        producers: ["quote"],
+      },
+      {
+        field: "currency",
+        slot: "pay.currency",
+        dtoName: "Text",
+        description: "code: which",
+        producers: ["quote", "fx"],
+      },
     ],
+    expectedReply: 'a JSON object: {"amount": {"value": <number>}, "currency": {"code": <text>}}',
   },
   trail: [],
 };
@@ -77,9 +90,9 @@ describe("the ask for a missing input (HoldMissingInputTask, #1571)", () => {
     expect(section?.split("\n")).toStrictEqual([
       "*workflow:* refund-flow",
       "*node:* pay",
-      "*amount:* Money (slot pay.amount, from quote)",
-      "*currency:* Text (slot pay.currency, from quote, fx)",
-      'To answer, reply in this thread with JSON: {"amount": …, "currency": …}',
+      "*amount:* value: how much (Money, slot pay.amount, from quote)",
+      "*currency:* code: which (Text, slot pay.currency, from quote, fx)",
+      'To answer, reply in this thread with a JSON object: {"amount": {"value": &lt;number&gt;}, "currency": {"code": &lt;text&gt;}}',
     ]);
     expect(actionsOf(body)).toStrictEqual([]);
   });
@@ -106,9 +119,17 @@ describe("the ask for a missing input (HoldMissingInputTask, #1571)", () => {
   });
 
   it("a reply the interpreter cannot read leaves the pause pending, and the next one answers it", async () => {
-    app.failures = [new PauseError.UninterpretableReply({ message: "no value" })];
+    app.failures = [
+      new PauseError.UninterpretableReply({ message: "no value", expected: "<text>" }),
+    ];
     const unread = await replyInThread("hm, let me think");
     expect((await post(unread)).status).toBe(200);
+    await vi.waitFor(() => {
+      // escaped: Slack would read <text> as a link
+      expect(slack.callsTo("chat.postEphemeral")[0]?.body.text).toBe(
+        "I could not read that as an answer. Please write &lt;text&gt;.",
+      );
+    });
     expect(app.recorded).toStrictEqual([]);
     expect(app.pauses.find((one) => one.pauseId === PAUSE)?.status).toBe(PauseStatus.Pending);
     const next = { ...(await replyInThread(REPLY)), event_id: "Ev2" };

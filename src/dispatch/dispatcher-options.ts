@@ -18,7 +18,7 @@ export interface SlackInboundOptions {
   readonly allowedTeamIds?: readonly string[];
   /**
    * The tenant of a pause when the application knows it better than its listing (a routing table);
-   * absent: found by `listPauses({ allTenants: true, pauseId })`.
+   * absent: read from the pause itself.
    */
   readonly resolveTenantId?: (pauseId: string) => string | undefined | Promise<string | undefined>;
   /** Where a payload set aside is reported; default the application's `Logger` (`app.resolve(Logger)`). */

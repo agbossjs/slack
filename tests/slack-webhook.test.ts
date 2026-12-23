@@ -224,17 +224,12 @@ describe("a button click", () => {
   it("finds the tenant through resolveTenantId when the application says so", async () => {
     build({ resolveTenantId: (id) => (id === PAUSE ? TENANT : undefined) });
     expect((await listener.handle(click())).status).toBe(200);
-    expect(app.queries[0]).toMatchObject({ tenantId: TENANT, pauseId: PAUSE });
-    expect(app.queries[0]).not.toHaveProperty("allTenants");
+    expect(app.queries[0]).toStrictEqual({ tenantId: TENANT, pauseId: PAUSE });
   });
 
   it("asks for every tenant's pause by id when it is not told the tenant", async () => {
     await listener.handle(click());
-    expect(app.queries[0]).toMatchObject({
-      allTenants: true,
-      pauseId: PAUSE,
-      includePauseIds: true,
-    });
+    expect(app.queries[0]).toStrictEqual({ pauseId: PAUSE });
   });
 
   it("returns 500 for a failure a retry may mend, and applies the retry", async () => {
@@ -384,7 +379,7 @@ describe("the actor's team in shared (Slack Connect) channels", () => {
 
 describe("the handler never rejects and caps the body", () => {
   it("answers 500 instead of rejecting when something throws inside", async () => {
-    app.listPauses = () => Promise.reject(new Error("store down"));
+    app.findPauses = () => Promise.reject(new Error("store down"));
     const result = await listener.handle(click());
     expect(result.status).toBe(500);
     expect(logged.join()).toContain("slack.dispatch-failed");
@@ -477,7 +472,6 @@ describe("what the listener logs and leaves behind", () => {
     }
     const broken: SlackPauseApp = {
       enqueueResume: (request, options) => app.enqueueResume(request, options),
-      listPauses: (query) => app.listPauses(query),
       resolve: <T>(token: abstract new (...args: never[]) => T): T =>
         token === (Logger as unknown) ? (new Broken() as T) : app.resolve(token),
     };

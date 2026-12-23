@@ -16,10 +16,10 @@ export const REFUSED: Verdict = {
   outcome: DispatchOutcome.Forbidden,
   text: "You may not answer this request.",
 };
-const UNREAD: Verdict = {
+const UNREAD = {
   outcome: DispatchOutcome.NotTaken,
   text: "I could not read that as an answer.",
-};
+} satisfies Verdict;
 const UNFIT: Verdict = {
   outcome: DispatchOutcome.NotTaken,
   text: "This request does not take that answer.",
@@ -31,11 +31,19 @@ const REFUSALS = [
   [PauseError.UnknownPause, GONE],
   [PauseError.PermissionDenied, REFUSED],
   [PauseError.WrongRespondent, REFUSED],
-  [PauseError.UninterpretableReply, UNREAD],
   [PauseError.ChannelInterpreterMissing, UNFIT],
   [ValidationError.DtoInvalid, UNFIT],
 ] as const;
 
+/** A reply nobody could read, with what the pause waits for when the core knows it (names of the code, never a value). */
+function unreadOf({ expected }: PauseError.UninterpretableReply): Verdict {
+  return expected === undefined
+    ? UNREAD
+    : { ...UNREAD, text: `${UNREAD.text} Please write ${expected}.` };
+}
+
 /** The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may (a store that is down). */
-export const refusalOf = (error: unknown): Verdict | undefined =>
-  REFUSALS.find(([kind]) => error instanceof kind)?.[1];
+export function refusalOf(error: unknown): Verdict | undefined {
+  if (error instanceof PauseError.UninterpretableReply) return unreadOf(error);
+  return REFUSALS.find(([kind]) => error instanceof kind)?.[1];
+}

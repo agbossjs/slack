@@ -4,6 +4,7 @@ import {
   type ResumeRequest,
   type W3CTraceContext,
 } from "@agboss/core";
+import type { ChannelPause } from "@agboss/core/channel-transport";
 import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
 import { errorName } from "../support/logger.js";
@@ -14,7 +15,7 @@ import { CLOSED, GONE, REFUSED, refusalOf, type Verdict } from "./answer-refusal
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
-import { findByExternalRef, findByPauseId, type FoundPause } from "./pause-lookup.js";
+import { findByExternalRef, findByPauseId } from "./pause-lookup.js";
 import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
 
@@ -124,7 +125,7 @@ export class SlackDispatcher {
     const found = await this.#find(inbound);
     if (found === undefined) return inbound.kind === "action" ? GONE : IGNORED;
     if (!this.#isBound(found, inbound)) return unboundOf(inbound);
-    if (found.pause.status !== PauseStatus.Pending) return CLOSED;
+    if (found.status !== PauseStatus.Pending) return CLOSED;
     const request = this.#requestOf(inbound, found.pauseId);
     if (request === undefined) return IGNORED;
     try {
@@ -150,17 +151,17 @@ export class SlackDispatcher {
     return allowed.includes(inbound.actor.orgId);
   }
 
-  #find(inbound: Verified): Promise<FoundPause | undefined> {
+  #find(inbound: Verified): Promise<ChannelPause | undefined> {
     return inbound.kind === "action"
       ? findByPauseId(this.#app, this.#options, inbound.pauseId)
       : findByExternalRef(this.#app, refText(inbound.thread));
   }
 
   /** The click came from the very message the pause was sent as, through this Slack channel. */
-  #isBound(found: FoundPause, inbound: Verified): boolean {
+  #isBound(found: ChannelPause, inbound: Verified): boolean {
     const channelName = this.#options.channelName;
-    if (channelName !== undefined && found.pause.channel !== channelName) return false;
-    return found.pause.externalRef === refText(cardOf(inbound));
+    if (channelName !== undefined && found.channel !== channelName) return false;
+    return found.externalRef === refText(cardOf(inbound));
   }
 
   #requestOf(inbound: Verified, pauseId: string): ResumeRequest | undefined {

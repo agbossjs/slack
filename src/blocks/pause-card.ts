@@ -24,6 +24,8 @@ export interface Card {
 const MAX_FIELDS = 10;
 const MAX_KEY = 100;
 const MAX_VALUE = 300;
+/** What a reply must look like: longer than a value, for it may name every missing field. */
+const MAX_HINT = 900;
 const MAX_PEOPLE = 20;
 /** Slack takes 3000 characters in a section. */
 const MAX_SECTION = 2900;
@@ -76,7 +78,7 @@ function peopleLine(assignees: readonly string[] = []): string[] {
 
 function bodyOf(view: CardView, hint: string | undefined): string {
   const head = toolLine(view.toolCall);
-  const tail = hint === undefined ? [] : [clipMrkdwn(hint, MAX_VALUE)];
+  const tail = hint === undefined ? [] : [clipMrkdwn(hint, MAX_HINT)];
   tail.push(...peopleLine(view.assignees));
   const around = [...head, hiddenLine(Number.MAX_SAFE_INTEGER), ...tail].join("\n").length + 1;
   const fields = fitted(fieldLines(view.input), MAX_SECTION - around);

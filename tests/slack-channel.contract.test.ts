@@ -17,6 +17,7 @@ import {
   startSlackSocketMode,
   type SlackPauseApp,
 } from "../src/index.js";
+import { channelPauses, type FakePauses } from "./support/channel-pauses.setup.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
@@ -40,9 +41,16 @@ const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED
 const ASK = { input: { amount: 10 }, trail: [] };
 
 /** The contract's fake application records an answer in `resume` only (agbossjs/agboss#1520); the transport queues it. */
-const queueing = (app: ChannelTransportApp): SlackPauseApp => ({
+const queueing = (app: ChannelTransportApp): SlackPauseApp & FakePauses => ({
   enqueueResume: (request: ResumeRequest, options?: ResumeOptions) => app.resume(request, options),
-  listPauses: (query) => app.listPauses(query),
+  findPauses: ({ pauseId, externalRef, tenantId }) =>
+    app
+      .listPauses({
+        ...(tenantId === undefined ? { allTenants: true } : { tenantId }),
+        pauseId,
+        externalRef,
+      })
+      .then(channelPauses),
   resolve: (token) => app.resolve(token),
 });
 

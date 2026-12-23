@@ -67,7 +67,6 @@ describe("a listener starts only on an application that can queue an answer", ()
     const { services } = app;
     const old = {
       resolve: services.resolve.bind(services),
-      listPauses: () => Promise.resolve({ items: [] }),
       resume: () => Promise.resolve({}),
     };
     expect(() => start(old as never)).toThrow(

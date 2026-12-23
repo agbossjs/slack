@@ -1,11 +1,10 @@
-import { PauseStatus, type ListedPause, type PausesQuery } from "@agboss/core";
+import { PauseStatus } from "@agboss/core";
+import type { ChannelPause, ChannelPauseQuery } from "@agboss/core/channel-transport";
 import { VirtualClock } from "@agboss/core/testing";
-import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { describe, expect, it } from "vitest";
 import { DispatchOutcome, isSettled } from "../src/dispatch/dispatch-outcome.js";
 import { findByExternalRef, findByPauseId } from "../src/dispatch/pause-lookup.js";
 import { OnceLedger } from "../src/support/once-ledger.js";
-import type { SlackPauseApp } from "../src/index.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeApp, PAUSE, OTHER_PAUSE, TENANT } from "./support/fake-app.js";
 
@@ -68,19 +67,15 @@ describe("isSettled", () => {
   });
 });
 
-/** An app that lists what it is given, and remembers the query. */
-function listing(items: Partial<ListedPause>[]): { app: SlackPauseApp; queries: PausesQuery[] } {
-  const [base] = new FakeApp().pauses;
+/** An app whose lookup finds what it is given, and remembers the query. */
+function finding(items: Partial<ChannelPause>[]): { app: FakeApp; queries: ChannelPauseQuery[] } {
+  const app = new FakeApp();
+  const [base] = app.pauses;
   if (base === undefined) throw new Error("no base pause");
-  const queries: PausesQuery[] = [];
-  const services = new FakeTransportApp();
-  const app: SlackPauseApp = {
-    enqueueResume: () => Promise.resolve({}),
-    resolve: (token) => services.resolve(token),
-    listPauses: (query) => {
-      queries.push(query ?? {});
-      return Promise.resolve({ items: items.map((one) => ({ ...base, ...one })) });
-    },
+  const queries: ChannelPauseQuery[] = [];
+  app.findPauses = (query) => {
+    queries.push(query);
+    return Promise.resolve({ items: items.map((one) => ({ ...base, ...one })) });
   };
   return { app, queries };
 }
@@ -88,61 +83,45 @@ function listing(items: Partial<ListedPause>[]): { app: SlackPauseApp; queries: 
 const REF = "C100:111.222";
 
 describe("findByPauseId", () => {
-  it("asks for the pause by id in every state, scoped to every tenant, and takes its tenant from the listing", async () => {
-    const { app, queries } = listing([{ pauseId: PAUSE, tenantId: "t-found" }]);
+  it("asks for the pause by its id, whoever's it is, and takes its tenant from what it finds", async () => {
+    const { app, queries } = finding([{ pauseId: PAUSE, tenantId: "t-found" }]);
     const found = await findByPauseId(app, { api }, PAUSE);
     expect(found).toMatchObject({ pauseId: PAUSE, tenantId: "t-found" });
-    expect(queries).toStrictEqual([
-      {
-        allTenants: true,
-        pauseId: PAUSE,
-        includePauseIds: true,
-        status: [
-          PauseStatus.Pending,
-          PauseStatus.Resolved,
-          PauseStatus.Taken,
-          PauseStatus.Cancelled,
-        ],
-      },
-    ]);
+    expect(queries).toStrictEqual([{ pauseId: PAUSE }]);
   });
 
   it("scopes to the tenant the application names, and never trusts another pause in the answer", async () => {
-    const { app, queries } = listing([{ pauseId: OTHER_PAUSE }]);
+    const { app, queries } = finding([{ pauseId: OTHER_PAUSE }]);
     expect(await findByPauseId(app, { api, resolveTenantId: () => TENANT }, PAUSE)).toBeUndefined();
-    expect(queries[0]).toMatchObject({ tenantId: TENANT });
-    expect(queries[0]).not.toHaveProperty("allTenants");
+    expect(queries).toStrictEqual([{ pauseId: PAUSE, tenantId: TENANT }]);
   });
 
   it("finds a closed pause too", async () => {
-    const { app } = listing([{ pauseId: PAUSE, status: PauseStatus.Resolved }]);
-    expect((await findByPauseId(app, { api }, PAUSE))?.pause.status).toBe(PauseStatus.Resolved);
+    const { app } = finding([{ pauseId: PAUSE, status: PauseStatus.Resolved }]);
+    expect((await findByPauseId(app, { api }, PAUSE))?.status).toBe(PauseStatus.Resolved);
   });
 });
 
 describe("findByExternalRef", () => {
   it("finds the one open pause of the message, across tenants, by a query for that ref", async () => {
-    const { app, queries } = listing([{ pauseId: PAUSE, externalRef: REF }]);
+    const { app, queries } = finding([{ pauseId: PAUSE, externalRef: REF }]);
     expect(await findByExternalRef(app, REF)).toMatchObject({ pauseId: PAUSE, tenantId: TENANT });
-    expect(queries).toStrictEqual([{ allTenants: true, externalRef: REF, includePauseIds: true }]);
+    expect(queries).toStrictEqual([{ externalRef: REF }]);
   });
 
-  it("finds nothing for a closed pause, another message's pause, or a pause with no id shown", async () => {
+  it("finds nothing for a closed pause, or another message's pause", async () => {
     expect(
       await findByExternalRef(
-        listing([{ externalRef: REF, status: PauseStatus.Resolved }]).app,
+        finding([{ externalRef: REF, status: PauseStatus.Resolved }]).app,
         REF,
       ),
     ).toBeUndefined();
-    expect(await findByExternalRef(listing([{ externalRef: "C1:9.9" }]).app, REF)).toBeUndefined();
-    expect(
-      await findByExternalRef(listing([{ externalRef: REF, pauseId: undefined }]).app, REF),
-    ).toBeUndefined();
-    expect(await findByExternalRef(listing([]).app, REF)).toBeUndefined();
+    expect(await findByExternalRef(finding([{ externalRef: "C1:9.9" }]).app, REF)).toBeUndefined();
+    expect(await findByExternalRef(finding([]).app, REF)).toBeUndefined();
   });
 
   it("finds nothing when more than one open pause claims the message", async () => {
-    const two = listing([
+    const two = finding([
       { pauseId: PAUSE, externalRef: REF },
       { pauseId: OTHER_PAUSE, externalRef: REF },
     ]);
@@ -150,7 +129,7 @@ describe("findByExternalRef", () => {
   });
 
   it("an open pause is found even after a closed one that shares the message", async () => {
-    const mixed = listing([
+    const mixed = finding([
       { pauseId: OTHER_PAUSE, externalRef: REF, status: PauseStatus.Cancelled },
       { pauseId: PAUSE, externalRef: REF },
     ]);

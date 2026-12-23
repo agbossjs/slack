@@ -85,6 +85,7 @@ const expectedOf = (field: string, producers: string[]) => ({
   field,
   slot: `pay.${field}`,
   dtoName: "MoneyDto",
+  description: "value: how much",
   producers,
 });
 const holdAsk = (fields: string[], producers = ["quote-action"]) => ({
@@ -92,6 +93,7 @@ const holdAsk = (fields: string[], producers = ["quote-action"]) => ({
   node: "pay",
   fields,
   expected: fields.map((field) => expectedOf(field, producers)),
+  expectedReply: "a plain value: <number>",
 });
 
 async function sent(input: unknown, options: Partial<SlackChannelOptions> = {}) {
@@ -114,33 +116,36 @@ async function sent(input: unknown, options: Partial<SlackChannelOptions> = {}) 
 }
 
 describe("the card of an ask for a missing input (HoldMissingInputTask)", () => {
-  it("has one line per expected field, says how to answer, and has no Approve / Reject", async () => {
+  it("has one line per expected field, what it means first, says what the core reads as an answer, and has no Approve / Reject", async () => {
     const { open, closed, buttons } = await sent(holdAsk(["amount", "currency"], ["quote", "fx"]));
     const facts = [
       "*workflow:* refund-flow",
       "*node:* pay",
-      "*amount:* MoneyDto (slot pay.amount, from quote, fx)",
-      "*currency:* MoneyDto (slot pay.currency, from quote, fx)",
+      "*amount:* value: how much (MoneyDto, slot pay.amount, from quote, fx)",
+      "*currency:* value: how much (MoneyDto, slot pay.currency, from quote, fx)",
     ];
     expect(open).toStrictEqual([
       ...facts,
-      'To answer, reply in this thread with JSON: {"amount": …, "currency": …}',
+      "To answer, reply in this thread with a plain value: &lt;number&gt;",
     ]);
     expect(buttons).toStrictEqual([]);
     expect(closed).toStrictEqual(facts); // nobody is asked to answer a closed pause
   });
 
-  it("takes the plain value of a single field, and names no producer when there is none", async () => {
+  it("names no producer when there is none", async () => {
     const { open } = await sent(holdAsk(["amount"], []));
     expect(open?.slice(2)).toStrictEqual([
-      "*amount:* MoneyDto (slot pay.amount)",
-      'To answer, reply in this thread with the value, or with JSON: {"amount": …}',
+      "*amount:* value: how much (MoneyDto, slot pay.amount)",
+      "To answer, reply in this thread with a plain value: &lt;number&gt;",
     ]);
   });
 
   it("shows a missing field called as one of the card's own facts beside it, not in its place", async () => {
     const { open } = await sent(holdAsk(["node"], []));
-    expect(open?.slice(1, 3)).toStrictEqual(["*node:* pay", "*node:* MoneyDto (slot pay.node)"]);
+    expect(open?.slice(1, 3)).toStrictEqual([
+      "*node:* pay",
+      "*node:* value: how much (MoneyDto, slot pay.node)",
+    ]);
   });
 
   it("keeps the buttons an application gives it", async () => {
@@ -157,6 +162,11 @@ describe("the card of an ask for a missing input (HoldMissingInputTask)", () => 
       "producers that are no texts",
       { ...holdAsk(["a"]), expected: [{ ...expectedOf("a", []), producers: [1] }] },
     ],
+    [
+      "a field that says not what it means",
+      { ...holdAsk(["a"]), expected: [{ ...expectedOf("a", []), description: 1 }] },
+    ],
+    ["no word on the reply", { ...holdAsk(["a"]), expectedReply: undefined }],
     ["no workflow", { ...holdAsk(["a"]), workflow: undefined }],
     ["no node", { ...holdAsk(["a"]), node: 1 }],
     ["one more key", { ...holdAsk(["a"]), amount: 10 }],
