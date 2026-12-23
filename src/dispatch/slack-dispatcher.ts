@@ -1,17 +1,12 @@
-import {
-  AllowInProcessState,
-  PauseStatus,
-  type ResumeRequest,
-  type W3CTraceContext,
-} from "@agboss/core";
-import type { ChannelPause } from "@agboss/core/channel-transport";
+import { AllowInProcessState, type ResumeRequest, type W3CTraceContext } from "@agboss/core";
+import { assertTakesChannelAnswers, type ChannelPause } from "@agboss/core/channel-transport";
 import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
 import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
-import { assertQueuesAnswers, type SlackPauseApp } from "../support/pause-app.js";
+import type { SlackPauseApp } from "../support/pause-app.js";
 import type { SlackServices } from "../support/services.js";
-import { CLOSED, GONE, REFUSED, refusalOf, type Verdict } from "./answer-refusal.js";
+import { GONE, REFUSED, refusalOf, type Verdict } from "./answer-refusal.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
@@ -39,7 +34,7 @@ const FAILED_TEXT = {
 /**
  * Turns verified Slack payloads into `app.enqueueResume`, the one place both the webhook listener and Socket
  * Mode answer pauses through. A click is bound to the pause it answers: its button is one the card
- * offered, the pause is open, asked through this Slack channel, and its `externalRef` is exactly the
+ * offered, the pause was asked through this Slack channel, and its `externalRef` is exactly the
  * message the click came from. A payload seen before (Slack's retry, a redelivered envelope) is
  * answered from memory; two listeners racing for one pause are settled by the core (`Closed`). Every
  * delivery is told to the inbound metric once, when it has settled (#1612); a person whose answer is not taken is told why.
@@ -55,7 +50,7 @@ export class SlackDispatcher {
   readonly #inFlight = new Set<Promise<unknown>>();
 
   constructor(app: SlackPauseApp, options: SlackInboundOptions, services: SlackServices) {
-    assertQueuesAnswers(app);
+    assertTakesChannelAnswers(app);
     this.#app = app;
     this.#options = options;
     this.#services = services;
@@ -125,7 +120,6 @@ export class SlackDispatcher {
     const found = await this.#find(inbound);
     if (found === undefined) return inbound.kind === "action" ? GONE : IGNORED;
     if (!this.#isBound(found, inbound)) return unboundOf(inbound);
-    if (found.status !== PauseStatus.Pending) return CLOSED;
     const request = this.#requestOf(inbound, found.pauseId);
     if (request === undefined) return IGNORED;
     try {
@@ -154,7 +148,7 @@ export class SlackDispatcher {
   #find(inbound: Verified): Promise<ChannelPause | undefined> {
     return inbound.kind === "action"
       ? findByPauseId(this.#app, this.#options, inbound.pauseId)
-      : findByExternalRef(this.#app, refText(inbound.thread));
+      : findByExternalRef(this.#app, this.#options, refText(inbound.thread));
   }
 
   /** The click came from the very message the pause was sent as, through this Slack channel. */

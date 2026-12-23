@@ -1,4 +1,4 @@
-import { seconds } from "@agboss/core/units";
+import { bytes, seconds, type Bytes } from "@agboss/core/units";
 import type { SlackClock } from "../support/clock.js";
 import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
@@ -38,20 +38,15 @@ export interface SlackWebhookListener {
   readonly kind: "raw-body";
   /** Mount on the route Slack posts to (interactivity and event subscriptions): the raw body, as it came. */
   readonly handle: (request: SlackWebhookRequest) => Promise<SlackWebhookResponse>;
+  /** What the options say: the adapter reads no more of a body (its own default is 1 MiB too). */
+  readonly maxBodyBytes: Bytes;
   /** Resolves when every answer started so far has settled, one still running after its request was answered too, and its person was told: await it before `app.close()`. */
   readonly settled: () => Promise<void>;
 }
 
-const STATUS: Readonly<Record<DispatchOutcome, number>> = {
-  [DispatchOutcome.Resumed]: 200,
-  [DispatchOutcome.Duplicate]: 200,
-  [DispatchOutcome.Ignored]: 200,
-  [DispatchOutcome.NotTaken]: 200,
-  [DispatchOutcome.Unknown]: 200,
-  // the core's transport contract asks for a 4xx here; the retry it causes is a duplicate, answered 200
-  [DispatchOutcome.Forbidden]: 403,
-  [DispatchOutcome.Failed]: 500,
-};
+/** A 5xx asks Slack for the payload again: only for what that may mend. A refusal is told to the person instead. */
+const statusOf = (outcome: DispatchOutcome): number =>
+  outcome === DispatchOutcome.Failed ? 500 : 200;
 
 const DEFAULT_ACK = seconds(2.5);
 /** Slack's interactivity and event bodies are a few KB; a megabyte is far above any real one. */
@@ -72,12 +67,12 @@ export function slackWebhookListener(
   const services = servicesOf(app, options);
   const { clock, logger } = services;
   const dispatcher = new SlackDispatcher(app, options, services);
-  const maxBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxBodyBytes = bytes(options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES);
   const answer = async (
     request: SlackWebhookRequest,
     origin: InboundOrigin,
   ): Promise<SlackWebhookResponse> => {
-    if (Buffer.byteLength(request.body) > maxBytes) {
+    if (Buffer.byteLength(request.body) > maxBodyBytes) {
       dispatcher.report(DispatchOutcome.Ignored, origin);
       return { status: 413 };
     }
@@ -99,7 +94,7 @@ export function slackWebhookListener(
       traceContext: traceContextOf(request),
     });
     const outcome = await within(work, clock, options);
-    return { status: outcome === undefined ? 503 : STATUS[outcome] };
+    return { status: outcome === undefined ? 503 : statusOf(outcome) };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
   const handle = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
@@ -112,7 +107,7 @@ export function slackWebhookListener(
       return { status: 500 };
     });
   };
-  return { kind: "raw-body", handle, settled: () => dispatcher.settled() };
+  return { kind: "raw-body", handle, maxBodyBytes, settled: () => dispatcher.settled() };
 }
 
 /** Whether the request is Slack's own and fresh: the signature over its raw body, the timestamp on `clock`. */

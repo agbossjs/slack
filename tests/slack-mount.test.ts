@@ -1,7 +1,7 @@
 import type { IncomingHttpHeaders } from "node:http";
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
-import { seconds } from "@agboss/core/units";
+import { bytes, megabytes, seconds, type Bytes } from "@agboss/core/units";
 import { beforeEach, describe, expect, it } from "vitest";
 import { slackWebhookListener } from "../src/index.js";
 import { CHANNEL_NAME, FakeApp } from "./support/fake-app.js";
@@ -22,6 +22,7 @@ interface Mountable {
     readonly body?: string | undefined;
     readonly contentType?: string | undefined;
   }>;
+  readonly maxBodyBytes?: Bytes;
   readonly settled?: () => Promise<void>;
 }
 
@@ -59,6 +60,14 @@ describe("the listener as @agboss/core/http mounts it", () => {
     expect(kind).toBe("raw-body");
     expect((await handle(click())).status).toBe(200);
     expect(app.recorded).toHaveLength(1);
+  });
+
+  it("tells the adapter how much of a body to read: what the options say, else a megabyte", () => {
+    expect(mounted.maxBodyBytes).toBe(megabytes(1));
+    const options = { api: new FakeSlack().api(clock), signingSecret: SIGNING_SECRET };
+    expect(slackWebhookListener(app, { ...options, maxBodyBytes: 100 }).maxBodyBytes).toBe(
+      bytes(100),
+    );
   });
 
   it("takes the first of a header's several values", async () => {

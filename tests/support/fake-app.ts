@@ -36,10 +36,14 @@ const found = (pauseId: string, tenantId: string, externalRef: string): ChannelP
 });
 
 /** Whether a lookup lets `pause` through: by its id whatever its status, else open ones only. */
-const matches = (pause: ChannelPause, { pauseId, externalRef }: ChannelPauseQuery): boolean =>
-  pauseId === undefined
+const matches = (
+  pause: ChannelPause,
+  { pauseId, externalRef, channel }: ChannelPauseQuery,
+): boolean =>
+  (channel === undefined || pause.channel === channel) &&
+  (pauseId === undefined
     ? pause.externalRef === externalRef && pause.status === PauseStatus.Pending
-    : pause.pauseId === pauseId;
+    : pause.pauseId === pauseId);
 
 /** An application with tenanted pauses, answering `enqueueResume` and the lookup as the core does. */
 export class FakeApp implements SlackPauseApp, FakePauses {
@@ -92,15 +96,15 @@ export class FakeApp implements SlackPauseApp, FakePauses {
     const pause = this.pauses.find((candidate) => candidate.pauseId === request.pauseId);
     if (pause === undefined || pause.tenantId !== options?.tenantId)
       throw new PauseError.UnknownPause({ message: "no such pause" });
-    const actor = (options as { actor?: { id: string } }).actor;
-    if (actor === undefined || this.refused.has(actor.id))
-      throw new PauseError.PermissionDenied({ message: "the answer is refused" });
     if (pause.status !== PauseStatus.Pending)
       throw new PauseError.Closed({
         pauseId: request.pauseId,
         tenantId: pause.tenantId,
         reason: PauseClosedReason.Answered,
       });
+    const actor = (options as { actor?: { id: string } }).actor;
+    if (actor === undefined || this.refused.has(actor.id))
+      throw new PauseError.PermissionDenied({ message: "the answer is refused" });
     this.pauses[this.pauses.indexOf(pause)] = { ...pause, status: PauseStatus.Resolved };
     this.#recorded.add(one);
     return {};

@@ -129,7 +129,7 @@ describe("a missing input asked in Slack, on a real application", () => {
     };
     expect(await ask.supply("t1")).toBe(200);
     expect(await ask.supply("t2")).toBe(200);
-    expect(await ask.told()).toStrictEqual(["This request is already answered or closed."]);
+    expect(await ask.told()).toStrictEqual(["This request is already answered."]);
     await clock.advance(seconds(31));
     await expect.poll(() => runs).toBeGreaterThan(0);
     expect(await ask.askStatus()).not.toBe(PauseStatus.Pending);

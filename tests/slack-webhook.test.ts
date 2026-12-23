@@ -10,6 +10,7 @@ import {
   type SlackLogger,
 } from "../src/index.js";
 import { CHANNEL_NAME, FakeApp, OTHER_PAUSE, PAUSE, TENANT } from "./support/fake-app.js";
+import type { FakePauses } from "./support/channel-pauses.setup.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { settle } from "./support/fake-socket.js";
 import {
@@ -162,36 +163,36 @@ describe("a button click", () => {
     expect(app.recorded).toHaveLength(1);
   });
 
-  it("refuses a person the target refuses with 403 and records nothing", async () => {
+  it("acknowledges a person the target refuses and records nothing", async () => {
     const result = await listener.handle(click({ userId: "U_REFUSED" }));
-    expect(result.status).toBe(403);
+    expect(result.status).toBe(200);
     expect(app.recorded).toStrictEqual([]);
   });
 
   describe("forged actions are bound to the pause they answer", () => {
     it("refuses another pause's id on this card's message (a copied button value)", async () => {
       const result = await listener.handle(click({ pauseId: OTHER_PAUSE }));
-      expect(result.status).toBe(403);
+      expect(result.status).toBe(200);
       expect(app.seen).toStrictEqual([]);
     });
 
     it("refuses the right pause id from a message that is not the pause's card", async () => {
-      expect((await listener.handle(click({ ts: "999.111" }))).status).toBe(403);
+      expect((await listener.handle(click({ ts: "999.111" }))).status).toBe(200);
       expect(
         (await listener.handle(click({ channel: "C_ELSEWHERE", triggerId: "t2" }))).status,
-      ).toBe(403);
+      ).toBe(200);
       expect(app.seen).toStrictEqual([]);
     });
 
     it("refuses a pause asked through another channel (Telegram, GitHub)", async () => {
       build({ channelName: "some-other-channel" });
-      expect((await listener.handle(click())).status).toBe(403);
+      expect((await listener.handle(click())).status).toBe(200);
       expect(app.seen).toStrictEqual([]);
     });
 
     it("refuses a workspace that is not allowed", async () => {
       build({ allowedTeamIds: ["T_OTHER"] });
-      expect((await listener.handle(click())).status).toBe(403);
+      expect((await listener.handle(click())).status).toBe(200);
       build({ allowedTeamIds: ["T_ACME"] });
       expect((await listener.handle(click({ triggerId: "t3" }))).status).toBe(200);
     });
@@ -209,7 +210,7 @@ describe("a button click", () => {
       const result = await listener.handle(
         signedRequest(formOf(payload), epoch(), "application/x-www-form-urlencoded"),
       );
-      expect(result.status).toBe(403);
+      expect(result.status).toBe(200);
       expect(app.seen).toStrictEqual([]);
     });
 
@@ -217,19 +218,23 @@ describe("a button click", () => {
       await listener.handle(click());
       const result = await listener.handle(click({ triggerId: "t5" }));
       expect(result.status).toBe(200);
-      expect(app.seen).toHaveLength(1);
+      expect(app.recorded).toHaveLength(1);
     });
   });
 
   it("finds the tenant through resolveTenantId when the application says so", async () => {
     build({ resolveTenantId: (id) => (id === PAUSE ? TENANT : undefined) });
     expect((await listener.handle(click())).status).toBe(200);
-    expect(app.queries[0]).toStrictEqual({ tenantId: TENANT, pauseId: PAUSE });
+    expect(app.queries[0]).toStrictEqual({
+      tenantId: TENANT,
+      pauseId: PAUSE,
+      channel: CHANNEL_NAME,
+    });
   });
 
   it("asks for every tenant's pause by id when it is not told the tenant", async () => {
     await listener.handle(click());
-    expect(app.queries[0]).toStrictEqual({ pauseId: PAUSE });
+    expect(app.queries[0]).toStrictEqual({ pauseId: PAUSE, channel: CHANNEL_NAME });
   });
 
   it("returns 500 for a failure a retry may mend, and applies the retry", async () => {
@@ -342,13 +347,13 @@ describe("the actor's team in shared (Slack Connect) channels", () => {
 
   it("refuses a foreign user whose envelope team is an allowed one", async () => {
     build({ allowedTeamIds: ["T_ACME"] });
-    expect((await listener.handle(withTeams("T_ACME", "T_FOREIGN"))).status).toBe(403);
+    expect((await listener.handle(withTeams("T_ACME", "T_FOREIGN"))).status).toBe(200);
     expect(app.seen).toStrictEqual([]);
   });
 
   it("refuses when the envelope and the user's team differ, even if the user's is allowed", async () => {
     build({ allowedTeamIds: ["T_GUEST"] });
-    expect((await listener.handle(withTeams("T_ACME", "T_GUEST"))).status).toBe(403);
+    expect((await listener.handle(withTeams("T_ACME", "T_GUEST"))).status).toBe(200);
     expect(app.seen).toStrictEqual([]);
   });
 
@@ -362,14 +367,14 @@ describe("the actor's team in shared (Slack Connect) channels", () => {
     expect((await listener.handle(withTeams("T_ACME", undefined))).status).toBe(200);
     expect((await listener.handle(withTeams(undefined, "T_ACME", "t-y"))).status).toBe(200);
     build({ allowedTeamIds: ["T_ACME"] });
-    expect((await listener.handle(withTeams(undefined, "T_OTHER", "t-z"))).status).toBe(403);
+    expect((await listener.handle(withTeams(undefined, "T_OTHER", "t-z"))).status).toBe(200);
   });
 
   it("applies the same to a threaded reply: user_team first, mismatch refused", async () => {
     build({ allowedTeamIds: ["T_ACME"] });
     const reply = (extra: Record<string, unknown>, id: string) =>
       signedRequest(JSON.stringify({ ...replyEvent("ok", extra), event_id: id }), epoch());
-    expect((await listener.handle(reply({ user_team: "T_FOREIGN" }, "E1"))).status).toBe(403);
+    expect((await listener.handle(reply({ user_team: "T_FOREIGN" }, "E1"))).status).toBe(200);
     expect(app.seen).toStrictEqual([]);
     expect((await listener.handle(reply({ user_team: "T_ACME" }, "E2"))).status).toBe(200);
     expect(app.seen).toHaveLength(1);
@@ -413,7 +418,7 @@ describe("a click is bound to its message and its tenant", () => {
     expect((await listener.handle(own)).status).toBe(200);
     expect(app.seen[0]?.options).toMatchObject({ tenantId: "tenant-8" });
     const crossed = click({ pauseId: PAUSE, ts: "999.000", triggerId: "o2" });
-    expect((await listener.handle(crossed)).status).toBe(403);
+    expect((await listener.handle(crossed)).status).toBe(200);
     expect(app.seen).toHaveLength(1);
   });
 
@@ -470,7 +475,8 @@ describe("what the listener logs and leaves behind", () => {
         throw new Error("log sink down");
       }
     }
-    const broken: SlackPauseApp = {
+    const broken: SlackPauseApp & FakePauses = {
+      findPauses: (query) => app.findPauses(query),
       enqueueResume: (request, options) => app.enqueueResume(request, options),
       resolve: <T>(token: abstract new (...args: never[]) => T): T =>
         token === (Logger as unknown) ? (new Broken() as T) : app.resolve(token),

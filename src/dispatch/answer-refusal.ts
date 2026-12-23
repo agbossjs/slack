@@ -1,4 +1,9 @@
-import { PauseError, ValidationError } from "@agboss/core";
+import { PauseClosedReason } from "@agboss/core";
+import {
+  channelRefusalOf,
+  ChannelRefusalReason,
+  type ChannelRefusal,
+} from "@agboss/core/channel-transport";
 import { DispatchOutcome } from "./dispatch-outcome.js";
 
 /** How a payload ended, and what the person is told of it (nothing: the card says it, or it was not for a pause). */
@@ -7,43 +12,46 @@ export interface Verdict {
   readonly text?: string;
 }
 
-export const CLOSED: Verdict = {
-  outcome: DispatchOutcome.Duplicate,
-  text: "This request is already answered or closed.",
+/** A click on a card whose pause this channel does not have, or has no more. */
+export const GONE: Verdict = {
+  outcome: DispatchOutcome.Unknown,
+  text: "This button is not valid any more.",
 };
-export const GONE: Verdict = { ...CLOSED, outcome: DispatchOutcome.Unknown };
 export const REFUSED: Verdict = {
   outcome: DispatchOutcome.Forbidden,
   text: "You may not answer this request.",
 };
-const UNREAD = {
-  outcome: DispatchOutcome.NotTaken,
-  text: "I could not read that as an answer.",
-} satisfies Verdict;
-const UNFIT: Verdict = {
-  outcome: DispatchOutcome.NotTaken,
-  text: "This request does not take that answer.",
+
+const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
+  [ChannelRefusalReason.Closed]: DispatchOutcome.Duplicate,
+  [ChannelRefusalReason.UnknownPause]: DispatchOutcome.Unknown,
+  [ChannelRefusalReason.WrongPerson]: DispatchOutcome.Forbidden,
+  [ChannelRefusalReason.InvalidValue]: DispatchOutcome.NotTaken,
+  [ChannelRefusalReason.NotUnderstood]: DispatchOutcome.NotTaken,
+  [ChannelRefusalReason.OnHold]: DispatchOutcome.NotTaken,
+  [ChannelRefusalReason.LimitReached]: DispatchOutcome.NotTaken,
 };
 
-const REFUSALS = [
-  [PauseError.Closed, CLOSED],
-  [PauseError.NotPaused, CLOSED],
-  [PauseError.UnknownPause, GONE],
-  [PauseError.PermissionDenied, REFUSED],
-  [PauseError.WrongRespondent, REFUSED],
-  [PauseError.ChannelInterpreterMissing, UNFIT],
-  [ValidationError.DtoInvalid, UNFIT],
-] as const;
+/** What the person is told of each refusal the core gives for good. */
+const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
+  [ChannelRefusalReason.Closed]: "This request is closed.",
+  [ChannelRefusalReason.UnknownPause]: "This request is closed.",
+  [ChannelRefusalReason.WrongPerson]: "You may not answer this request.",
+  [ChannelRefusalReason.InvalidValue]: "This request does not take that answer.",
+  [ChannelRefusalReason.NotUnderstood]: "I could not read that as an answer.",
+  [ChannelRefusalReason.OnHold]: "This request is on hold. Please answer again later.",
+  [ChannelRefusalReason.LimitReached]:
+    "Your answer was not recorded: this run has reached one of its limits.",
+};
 
-/** A reply nobody could read, with what the pause waits for when the core knows it (names of the code, never a value). */
-function unreadOf({ expected }: PauseError.UninterpretableReply): Verdict {
-  return expected === undefined
-    ? UNREAD
-    : { ...UNREAD, text: `${UNREAD.text} Please write ${expected}.` };
+function textOf({ reason, closedAs, expected }: ChannelRefusal): string {
+  // the vendor's or the person's repeat of an answer that was recorded: it is done, it did not fail
+  if (closedAs === PauseClosedReason.Answered) return "This request is already answered.";
+  return expected === undefined ? TEXT[reason] : `${TEXT[reason]} Please write ${expected}.`;
 }
 
 /** The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may (a store that is down). */
 export function refusalOf(error: unknown): Verdict | undefined {
-  if (error instanceof PauseError.UninterpretableReply) return unreadOf(error);
-  return REFUSALS.find(([kind]) => error instanceof kind)?.[1];
+  const refusal = channelRefusalOf(error);
+  return refusal && { outcome: OUTCOME[refusal.reason], text: textOf(refusal) };
 }

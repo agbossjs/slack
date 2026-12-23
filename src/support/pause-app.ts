@@ -1,5 +1,4 @@
 import type { ResumeOptions, ResumeRequest } from "@agboss/core";
-import { SlackConfigError } from "./errors.js";
 
 /**
  * What this package calls on an application: an application of `createApp` is one, tenanted or not
@@ -11,10 +10,4 @@ import { SlackConfigError } from "./errors.js";
 export interface SlackPauseApp {
   enqueueResume(request: ResumeRequest, options?: ResumeOptions): Promise<unknown>;
   resolve<T>(token: abstract new (...args: never[]) => T): T;
-}
-
-/** Fails a listener's start on an application that cannot record an answer for a worker (a core before 0.1.4). */
-export function assertQueuesAnswers(app: Partial<SlackPauseApp>): void {
-  if (typeof app.enqueueResume !== "function")
-    throw new SlackConfigError("app.enqueueResume (@agboss/core 0.1.4 or newer)");
 }

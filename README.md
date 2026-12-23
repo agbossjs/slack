@@ -92,7 +92,7 @@ export class RefundSlack extends SlackChannel<RefundApproval> {
 
 ## How do I receive clicks over HTTPS?
 
-`slackWebhookListener(app, options)` returns `{ kind: "raw-body", handle, settled }`: `handle` for the route Slack posts to, and `settled()` for shutdown. It is the listener `@agboss/core/http` takes in `webhooks`, so an application served by it needs no route of its own. Pass the raw body, as it came: the signature covers those bytes, so a re-serialized JSON fails it. The listener answers Slack's `url_verification` challenge, so the same route can be the interactivity and the Events API URL.
+`slackWebhookListener(app, options)` returns `{ kind: "raw-body", handle, maxBodyBytes, settled }`: `handle` for the route Slack posts to, and `settled()` for shutdown. It is the listener `@agboss/core/http` takes in `webhooks`, so an application served by it needs no route of its own. Pass the raw body, as it came: the signature covers those bytes, so a re-serialized JSON fails it. The listener answers Slack's `url_verification` challenge, so the same route can be the interactivity and the Events API URL.
 
 ```ts
 import {
@@ -122,7 +122,7 @@ export function mountSlackRoute(
 }
 ```
 
-An answer is recorded with `app.enqueueResume` and acknowledged once it is durable; an instance that runs work (`ExecutionRole.All` or `Worker`) continues the run, so an `Ingress` instance can take answers. Both listeners throw at the start when the application has no `enqueueResume` (`@agboss/core` before 0.1.4); there is no fallback to `app.resume`. Keep at least one instance that runs work, or recorded answers wait for it.
+An answer is recorded with `app.enqueueResume` and acknowledged once it is durable; an instance that runs work (`ExecutionRole.All` or `Worker`) continues the run, so an `Ingress` instance can take answers. Both listeners throw at the start on an instance whose recorded answers nobody would continue (the core's `assertTakesChannelAnswers`); there is no fallback to `app.resume`. Keep at least one instance that runs work, or recorded answers wait for it.
 
 ## How do I receive clicks without a public URL?
 
@@ -147,19 +147,18 @@ export async function listenOverSocketMode(app: SlackPauseApp, api: SlackApiClie
 | Body larger than 1 MiB (`maxBodyBytes`), checked first                                                                  | 413    |
 | Signature missing, malformed, wrong, or timestamp more than 5 minutes (`SLACK_REPLAY_WINDOW_MS`) from the runtime clock | 401    |
 | Signed body that is not a readable payload                                                                              | 400    |
-| Click or reply of a workspace outside `allowedTeamIds`, not bound to its pause, or of a person who may not answer       | 403    |
 | The signing secret cannot be read, or the answer could not be recorded                                                  | 500    |
 | The answer is not recorded within `ackWithin` (2.5 seconds); it goes on, and Slack's retry joins it                     | 503    |
-| Anything else that is valid: an answer recorded, a retry, a pause closed or gone, an answer the pause cannot take       | 200    |
+| Anything else that is signed: an answer recorded, a retry, a refusal that no retry can change (the person is told)      | 200    |
 
 ## How does @agboss/slack bind a click to its pause?
 
-A click answers one pause and nothing else. The listener finds the pause by the id the button carries, then requires that the button is one the card offered, the pause is still pending, and the pause was asked through the channel named by `channelName` (when set). It also requires that the pause's `externalRef` equals the message the click came from. The decision is the button's own, set on the server; no request can supply one.
+A click answers one pause and nothing else. The listener finds the pause by the id the button carries, then requires that the button is one the card offered and the pause was asked through the channel named by `channelName` (when set). It also requires that the pause's `externalRef` equals the message the click came from. The decision is the button's own, set on the server; no request can supply one.
 
-- **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, so the pause's `permitAnswer` decides who may answer. `allowedTeamIds` limits it to workspaces, and an envelope team that differs from the user's team is refused.
+- **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, always the person Slack verified. When the pause names assignees, only one of them may answer it (the core compares `actor.id`, so assign Slack user ids, not a group's name), unless the target's `permitAnswer` decides otherwise. `allowedTeamIds` limits it to workspaces, and an envelope team that differs from the user's team is refused.
 - **Which pause:** the one whose card is exactly the message that was clicked or replied to, found with the core's `findChannelPauses`. Give the listener the application that `createApp` returned, not an object that wraps it: the lookup works on the instance. `app.listPauses` masks a card's reference by the application's PII policies, and a message's `ts` reads like a phone number.
 - **Retries:** a Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once; two listeners racing for one pause are settled by the core, and the second sees it closed.
-- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is closed, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. A click that could not be recorded asks them to press again. A message that cannot be sent is logged as `slack.tell-failed`.
+- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is already answered or closed, it is on hold, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. A click that could not be recorded asks them to press again. A message that cannot be sent is logged as `slack.tell-failed`.
 - **Slow answers:** an answer not recorded within 2.5 seconds (`ackWithin`) gets a 503, never a 200, and finishes in the listener's in-flight set.
 - **Logs:** no token, signing secret, request body or message text is logged.
 

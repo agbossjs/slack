@@ -93,7 +93,7 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
   it("duplicate for a retry of a payload handled before, whatever its first outcome was", async () => {
     const [answered, refused] = [click(), click({ userId: "U_REFUSED", triggerId: "t2" })];
     // the refusal is remembered too, so it goes first: the pause is still open for it
-    expect((await listener.handle(refused)).status).toBe(403);
+    expect((await listener.handle(refused)).status).toBe(200);
     expect((await listener.handle(refused)).status).toBe(200);
     await listener.handle(answered);
     await listener.handle(answered);
@@ -110,7 +110,7 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
     await Promise.all(both);
     await listener.handle(click({ triggerId: "later" }));
     expect(outcomes().sort()).toStrictEqual(["accepted", "duplicate", "duplicate"]);
-    expect(app.seen).toHaveLength(1);
+    expect(app.recorded).toHaveLength(1);
   });
 
   it("unauthorized for a bad signature, a refused person, a click of another message and one that names nobody", async () => {

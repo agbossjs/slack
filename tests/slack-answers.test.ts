@@ -1,4 +1,10 @@
-import { PauseClosedReason, PauseError, ValidationError } from "@agboss/core";
+import {
+  ConfigError,
+  ExecutionError,
+  PauseClosedReason,
+  PauseError,
+  ValidationError,
+} from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { seconds } from "@agboss/core/units";
@@ -55,7 +61,7 @@ beforeEach(() => {
   build();
 });
 
-describe("a listener starts only on an application that can queue an answer", () => {
+describe("a listener starts only on an application whose recorded answers somebody continues", () => {
   it.each([
     [
       "the webhook",
@@ -63,36 +69,55 @@ describe("a listener starts only on an application that can queue an answer", ()
         slackWebhookListener(one, { api: slack.api(clock), signingSecret: "s" }),
     ],
     ["Socket Mode", (one: SlackPauseApp) => startSlackSocketMode(one, { api: slack.api(clock) })],
-  ])("%s refuses one without enqueueResume, and never falls back to resume", (_name, start) => {
-    const { services } = app;
-    const old = {
-      resolve: services.resolve.bind(services),
-      resume: () => Promise.resolve({}),
-    };
-    expect(() => start(old as never)).toThrow(
-      "@agboss/slack: app.enqueueResume (@agboss/core 0.1.4 or newer) is missing or empty",
-    );
-    expect(slack.calls).toStrictEqual([]);
-  });
+  ])(
+    "%s refuses any other, and a wrapper of an application, before it calls Slack",
+    (_name, start) => {
+      const idle = new FakeTransportApp(clock, { unansweredWhy: "no worker shares its stores" });
+      expect(() => start(idle)).toThrow(ConfigError.Option);
+      const wrapper = {
+        resolve: idle.resolve.bind(idle),
+        enqueueResume: idle.enqueueResume.bind(idle),
+      };
+      expect(() => start(wrapper)).toThrow("not an application instance");
+      expect(slack.calls).toStrictEqual([]);
+    },
+  );
 });
 
-const CLOSED = "This request is already answered or closed.";
+const ANSWERED = "This request is already answered.";
+const CLOSED = "This request is closed.";
+const GONE = "This button is not valid any more.";
 const UNFIT = "This request does not take that answer.";
+const REFUSED = "You may not answer this request.";
 const UNREAD = "I could not read that as an answer.";
-const closed = { pauseId: PAUSE, tenantId: TENANT, reason: PauseClosedReason.Answered };
+const closed = { pauseId: PAUSE, tenantId: TENANT };
 
 describe("a refusal that no retry can mend is acknowledged, and the person alone is told why", () => {
   it.each([
-    ["Closed", new PauseError.Closed(closed), CLOSED],
-    ["NotPaused", new PauseError.NotPaused({ message: "x" }), CLOSED],
+    [
+      "Closed, for it was answered",
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Answered }),
+      ANSWERED,
+    ],
+    [
+      "Closed, for it expired",
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Expired }),
+      CLOSED,
+    ],
     ["UnknownPause", new PauseError.UnknownPause({ message: "x" }), CLOSED],
     ["UninterpretableReply", new PauseError.UninterpretableReply({ message: "x" }), UNREAD],
     [
       "ChannelInterpreterMissing",
       new PauseError.ChannelInterpreterMissing({ message: "x" }),
-      UNFIT,
+      UNREAD,
     ],
     ["DtoInvalid", new ValidationError.DtoInvalid({ message: "x", dto: "D", issues: [] }), UNFIT],
+    ["PermissionDenied", new PauseError.PermissionDenied({ message: "x" }), REFUSED],
+    [
+      "Held",
+      new ExecutionError.Held({ message: "x" }),
+      "This request is on hold. Please answer again later.",
+    ],
   ])("%s: 200 for a click and for a reply", async (_name, error, text) => {
     app.failures = [error, error];
     expect([await status(click()), await status(reply())]).toStrictEqual([200, 200]);
@@ -114,7 +139,7 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
   it("a person who may not answer is told; Slack's retry of it is acknowledged", async () => {
     app.refused.add("U_REPLIER");
     const request = reply();
-    expect([await status(request), await status(request)]).toStrictEqual([403, 200]);
+    expect([await status(request), await status(request)]).toStrictEqual([200, 200]);
     expect(await told()).toMatchObject([{ text: "You may not answer this request." }]);
   });
 
@@ -122,16 +147,21 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     await listener.handle(click());
     await listener.handle(click({ triggerId: "t2" }));
     await listener.handle(click({ triggerId: "t3", pauseId: "f".repeat(32) }));
-    expect((await told()).map((one) => one.text)).toStrictEqual([CLOSED, CLOSED]);
+    expect((await told()).map((one) => one.text)).toStrictEqual([ANSWERED, GONE]);
     build({ allowedTeamIds: ["T_OTHER"] });
     await listener.handle(click());
     expect((await told()).at(-1)?.text).toBe("You may not answer this request.");
   });
 
-  it("a click not bound to its card is told; a reply in another listener's thread is not", async () => {
+  it("a click not bound to its card is told; a card of another channel's pause answers nothing", async () => {
+    await listener.handle(click({ ts: "9.9" }));
     build({ channelName: "payout-slack" });
-    expect([await status(click()), await status(reply())]).toStrictEqual([403, 403]);
-    expect((await told()).map((one) => one.text)).toStrictEqual(["This button is not valid."]);
+    expect([await status(click()), await status(reply())]).toStrictEqual([200, 200]);
+    expect((await told()).map((one) => one.text)).toStrictEqual([
+      "This button is not valid.",
+      GONE,
+    ]);
+    expect(app.seen).toStrictEqual([]);
   });
 
   it("an answer that was recorded, and a payload for no pause, are told nothing: the card says it", async () => {
@@ -146,7 +176,7 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     slack.scripted.set("chat.postEphemeral", [
       { status: 200, body: { ok: false, error: "user_not_in_channel" } },
     ]);
-    app.failures = [new PauseError.NotPaused({ message: "x" })];
+    app.failures = [new PauseError.UnknownPause({ message: "x" })];
     expect(await status(click())).toBe(200);
     await listener.settled();
     expect(logged).toStrictEqual(['slack.tell-failed {"error":"SlackApiError"}']);
@@ -175,7 +205,7 @@ describe("an acknowledgement means the answer is recorded", () => {
   it("does not wait for the words to arrive; settled() does", async () => {
     let arrive: () => void = () => undefined;
     slack.gates.set("chat.postEphemeral", new Promise<void>((resolve) => (arrive = resolve)));
-    app.failures = [new PauseError.NotPaused({ message: "x" })];
+    app.failures = [new PauseError.UnknownPause({ message: "x" })];
     expect(await status(click())).toBe(200);
     let isSettled = false;
     const settled = listener.settled().then(() => (isSettled = true));

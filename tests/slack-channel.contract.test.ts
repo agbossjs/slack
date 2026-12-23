@@ -1,10 +1,9 @@
-import type { PauseActor, ResumeOptions, ResumeRequest } from "@agboss/core";
+import type { PauseActor } from "@agboss/core";
 import {
   TRANSPORT_PAUSE,
   TransportDelivery,
   TransportUser,
   channelTransportContract,
-  type ChannelTransportApp,
   type ChannelTransportHarness,
   type TransportAnswer,
   type TransportChannel,
@@ -17,7 +16,6 @@ import {
   startSlackSocketMode,
   type SlackPauseApp,
 } from "../src/index.js";
-import { channelPauses, type FakePauses } from "./support/channel-pauses.setup.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
@@ -39,20 +37,6 @@ const ACTORS: Record<TransportUser, PauseActor> = {
 const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED_CARD.ts : CARD.ts);
 
 const ASK = { input: { amount: 10 }, trail: [] };
-
-/** The contract's fake application records an answer in `resume` only (agbossjs/agboss#1520); the transport queues it. */
-const queueing = (app: ChannelTransportApp): SlackPauseApp & FakePauses => ({
-  enqueueResume: (request: ResumeRequest, options?: ResumeOptions) => app.resume(request, options),
-  findPauses: ({ pauseId, externalRef, tenantId }) =>
-    app
-      .listPauses({
-        ...(tenantId === undefined ? { allTenants: true } : { tenantId }),
-        pauseId,
-        externalRef,
-      })
-      .then(channelPauses),
-  resolve: (token) => app.resolve(token),
-});
 
 async function slackHarness(
   app: SlackPauseApp,
@@ -132,5 +116,5 @@ async function slackHarness(
 channelTransportContract({
   name: "Slack",
   replayWindow: minutes(5),
-  harness: ({ app, clock }) => slackHarness(queueing(app), clock),
+  harness: ({ app, clock }) => slackHarness(app, clock),
 });
