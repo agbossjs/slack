@@ -33,11 +33,13 @@ export interface SlackWebhookOptions extends SlackInboundOptions {
   readonly ackWithin?: ReturnType<typeof seconds>;
 }
 
+/** The shape `@agboss/core/http` mounts (agbossjs/agboss#1617): the adapter reads the body and hands over what came. */
 export interface SlackWebhookListener {
+  readonly kind: "raw-body";
   /** Mount on the route Slack posts to (interactivity and event subscriptions): the raw body, as it came. */
-  handler(request: SlackWebhookRequest): Promise<SlackWebhookResponse>;
-  /** Resolves when every answer started so far has settled: await it before `app.close()`. */
-  settled(): Promise<void>;
+  readonly handle: (request: SlackWebhookRequest) => Promise<SlackWebhookResponse>;
+  /** Resolves when every answer started so far has settled, one still running after its request was answered too, and its person was told: await it before `app.close()`. */
+  readonly settled: () => Promise<void>;
 }
 
 const STATUS: Readonly<Record<DispatchOutcome, number>> = {
@@ -100,7 +102,7 @@ export function slackWebhookListener(
     return { status: outcome === undefined ? 503 : STATUS[outcome] };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
-  const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
+  const handle = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
     const origin: InboundOrigin = { transport: "webhook", receivedAt: clock.now() };
     return answer(request, origin).catch((error: unknown) => {
       logger.warn("slack.webhook-failed", {
@@ -110,7 +112,7 @@ export function slackWebhookListener(
       return { status: 500 };
     });
   };
-  return { handler, settled: () => dispatcher.settled() };
+  return { kind: "raw-body", handle, settled: () => dispatcher.settled() };
 }
 
 /** Whether the request is Slack's own and fresh: the signature over its raw body, the timestamp on `clock`. */

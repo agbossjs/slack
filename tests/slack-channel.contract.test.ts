@@ -88,7 +88,7 @@ async function slackHarness(
       return { headers: signed.headers as Record<string, string>, body };
     },
     handle: async (request) =>
-      (await listener.handler({ headers: request.headers, body: request.body })).status,
+      (await listener.handle({ headers: request.headers, body: request.body })).status,
     natFree: async (answer) => {
       const sockets = new FakeSockets();
       nonce += 1;

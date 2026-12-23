@@ -73,7 +73,7 @@ beforeEach(() => {
 
 describe("the inbound metric (#1612) of the webhook: one report per request", () => {
   it("accepted when the pause was resumed, on the application, under the @Channel's name", async () => {
-    await listener.handler(click());
+    await listener.handle(click());
     expect(reports).toHaveLength(1);
     expect(reports[0]?.app).toBe(app);
     expect(reports[0]?.report).toStrictEqual({
@@ -86,70 +86,70 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
 
   it("names the channel `slack` when the listener was given no channelName", async () => {
     build({ channelName: undefined });
-    await listener.handler(click());
+    await listener.handle(click());
     expect(reports[0]?.report).toMatchObject({ channel: "slack", outcome: "accepted" });
   });
 
   it("duplicate for a retry of a payload handled before, whatever its first outcome was", async () => {
     const [answered, refused] = [click(), click({ userId: "U_REFUSED", triggerId: "t2" })];
     // the refusal is remembered too, so it goes first: the pause is still open for it
-    expect((await listener.handler(refused)).status).toBe(403);
-    expect((await listener.handler(refused)).status).toBe(200);
-    await listener.handler(answered);
-    await listener.handler(answered);
+    expect((await listener.handle(refused)).status).toBe(403);
+    expect((await listener.handle(refused)).status).toBe(200);
+    await listener.handle(answered);
+    await listener.handle(answered);
     expect(outcomes()).toStrictEqual(["unauthorized", "duplicate", "accepted", "duplicate"]);
   });
 
   it("duplicate for a retry that joins an answer still running, and for a second click on an answered pause", async () => {
     const release = hold();
     const request = click();
-    const both = [listener.handler(request), listener.handler(request)];
+    const both = [listener.handle(request), listener.handle(request)];
     await settle();
     expect(reports).toStrictEqual([]);
     release();
     await Promise.all(both);
-    await listener.handler(click({ triggerId: "later" }));
+    await listener.handle(click({ triggerId: "later" }));
     expect(outcomes().sort()).toStrictEqual(["accepted", "duplicate", "duplicate"]);
     expect(app.seen).toHaveLength(1);
   });
 
   it("unauthorized for a bad signature, a refused person, a click of another message and one that names nobody", async () => {
-    await listener.handler({ ...click(), body: "tampered" });
-    await listener.handler(click({ userId: "U_REFUSED" }));
-    await listener.handler(click({ ts: "9.9", triggerId: "t2" }));
-    await listener.handler(json({ ...clickPayload(), user: undefined }));
+    await listener.handle({ ...click(), body: "tampered" });
+    await listener.handle(click({ userId: "U_REFUSED" }));
+    await listener.handle(click({ ts: "9.9", triggerId: "t2" }));
+    await listener.handle(json({ ...clickPayload(), user: undefined }));
     expect(outcomes()).toStrictEqual(Array(4).fill("unauthorized"));
   });
 
   it("ignored for the URL challenge, another event, an unknown pause and an unreadable reply", async () => {
-    await listener.handler(json({ type: "url_verification", challenge: "abc" }));
-    await listener.handler(json({ type: "view_submission" }));
-    await listener.handler(click({ pauseId: "f".repeat(32) }));
+    await listener.handle(json({ type: "url_verification", challenge: "abc" }));
+    await listener.handle(json({ type: "view_submission" }));
+    await listener.handle(click({ pauseId: "f".repeat(32) }));
     app.failures = [new PauseError.UninterpretableReply({ message: "?" })];
-    await listener.handler(json(replyEvent("hmm")));
+    await listener.handle(json(replyEvent("hmm")));
     expect(outcomes()).toStrictEqual(Array(4).fill("ignored"));
   });
 
   it("ignored for a signed body that is no payload, and for one over the cap", async () => {
-    expect((await listener.handler(signedRequest("{nope", epoch()))).status).toBe(400);
+    expect((await listener.handle(signedRequest("{nope", epoch()))).status).toBe(400);
     build({ maxBodyBytes: 10 });
-    expect((await listener.handler(click())).status).toBe(413);
+    expect((await listener.handle(click())).status).toBe(413);
     expect(outcomes()).toStrictEqual(["ignored", "ignored"]);
   });
 
   it("failed when the answer failed (its retry then counts on its own), and when the secret cannot be read", async () => {
     app.failures = [new Error("store down")];
     const request = click();
-    await listener.handler(request);
-    await listener.handler(request);
+    await listener.handle(request);
+    await listener.handle(request);
     build({ signingSecret: () => Promise.reject(new Error("vault down")) });
-    expect((await listener.handler(click())).status).toBe(500);
+    expect((await listener.handle(click())).status).toBe(500);
     expect(outcomes()).toStrictEqual(["failed", "accepted", "failed"]);
   });
 
   it("measures from the request's arrival until the answer settled, even past the budget; settled() waits for the report", async () => {
     const release = hold();
-    const pending = listener.handler(click());
+    const pending = listener.handle(click());
     await settle();
     await clock.advance(seconds(2.5));
     expect((await pending).status).toBe(503);
@@ -169,7 +169,7 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
         return SIGNING_SECRET;
       },
     });
-    await listener.handler(click());
+    await listener.handle(click());
     expect(reports[0]?.report.durationSeconds).toBe(1);
   });
 
@@ -181,12 +181,12 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
         clock.sleep(delay, signal),
     };
     build({ clock: back });
-    await listener.handler(click());
+    await listener.handle(click());
     expect(reports[0]?.report).toMatchObject({ outcome: "accepted", durationSeconds: 0 });
   });
 
   it("carries only the four fields: never a payload, a pause, a tenant or a person", async () => {
-    await listener.handler(click());
+    await listener.handle(click());
     expect(Object.keys(reports[0]?.report ?? {}).sort()).toStrictEqual([
       "channel",
       "durationSeconds",
@@ -234,7 +234,7 @@ describe("the caller's trace context (#1611)", () => {
   const TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
   const resumedWith = async (extra: SlackWebhookRequest["headers"]) => {
     const request = click();
-    await listener.handler({ ...request, headers: { ...request.headers, ...extra } });
+    await listener.handle({ ...request, headers: { ...request.headers, ...extra } });
     return app.seen[0]?.options;
   };
   const plain = { tenantId: TENANT, actor: { id: "U_APPROVER", orgId: "T_ACME" } };

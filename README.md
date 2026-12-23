@@ -92,7 +92,7 @@ export class RefundSlack extends SlackChannel<RefundApproval> {
 
 ## How do I receive clicks over HTTPS?
 
-`slackWebhookListener(app, options)` returns a `handler` for the route Slack posts to, and `settled()` for shutdown. Pass the raw body, as it came: the signature covers those bytes, so a re-serialized JSON fails it. The listener answers Slack's `url_verification` challenge, so the same route can be the interactivity and the Events API URL.
+`slackWebhookListener(app, options)` returns `{ kind: "raw-body", handle, settled }`: `handle` for the route Slack posts to, and `settled()` for shutdown. It is the listener `@agboss/core/http` takes in `webhooks`, so an application served by it needs no route of its own. Pass the raw body, as it came: the signature covers those bytes, so a re-serialized JSON fails it. The listener answers Slack's `url_verification` challenge, so the same route can be the interactivity and the Events API URL.
 
 ```ts
 import {
@@ -116,7 +116,7 @@ export function mountSlackRoute(
     channelName: "refund-slack", // the @Channel name: only pauses asked through it are answered
   });
   return {
-    route: (request) => webhook.handler(request),
+    route: (request) => webhook.handle(request),
     close: () => webhook.settled(), // await it before app.close()
   };
 }

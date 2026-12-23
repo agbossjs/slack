@@ -36,8 +36,7 @@ const click = (options?: ClickOptions) =>
   signedRequest(formOf(clickPayload(options)), epoch(), "application/x-www-form-urlencoded");
 const reply = (extra: Record<string, unknown> = {}) =>
   signedRequest(JSON.stringify(replyEvent("yes", extra)), epoch());
-const status = async (request: ReturnType<typeof click>) =>
-  (await listener.handler(request)).status;
+const status = async (request: ReturnType<typeof click>) => (await listener.handle(request)).status;
 /** What people were told, once everything in flight has settled. */
 const told = async () => {
   await listener.settled();
@@ -121,12 +120,12 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
   });
 
   it("a click on a card already closed, on a pause that is gone, or from a team not allowed is told", async () => {
-    await listener.handler(click());
-    await listener.handler(click({ triggerId: "t2" }));
-    await listener.handler(click({ triggerId: "t3", pauseId: "f".repeat(32) }));
+    await listener.handle(click());
+    await listener.handle(click({ triggerId: "t2" }));
+    await listener.handle(click({ triggerId: "t3", pauseId: "f".repeat(32) }));
     expect((await told()).map((one) => one.text)).toStrictEqual([CLOSED, CLOSED]);
     build({ allowedTeamIds: ["T_OTHER"] });
-    await listener.handler(click());
+    await listener.handle(click());
     expect((await told()).at(-1)?.text).toBe("You may not answer this request.");
   });
 
@@ -137,9 +136,9 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
   });
 
   it("an answer that was recorded, and a payload for no pause, are told nothing: the card says it", async () => {
-    await listener.handler(reply({ thread_ts: "5.5" }));
-    await listener.handler(click({ actionId: "other" }));
-    await listener.handler(click({ triggerId: "t2" }));
+    await listener.handle(reply({ thread_ts: "5.5" }));
+    await listener.handle(click({ actionId: "other" }));
+    await listener.handle(click({ triggerId: "t2" }));
     expect(await told()).toStrictEqual([]);
     expect(app.recorded).toHaveLength(1);
   });
@@ -160,7 +159,7 @@ describe("an acknowledgement means the answer is recorded", () => {
     let release: () => void = () => undefined;
     app.gate = new Promise<void>((resolve) => (release = resolve));
     app.failures = [new Error("store down")];
-    const pending = listener.handler(click());
+    const pending = listener.handle(click());
     await settle();
     await clock.advance(seconds(2.5));
     expect((await pending).status).toBe(503);

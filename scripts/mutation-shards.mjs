@@ -6,6 +6,7 @@
  */
 const WEBHOOK = "tests/slack-webhook.test.ts";
 const ANSWERS = "tests/slack-answers.test.ts";
+const MOUNT = "tests/slack-mount.test.ts";
 const SOCKET = "tests/slack-socket-mode.test.ts";
 const CONTRACT = "tests/slack-channel.contract.test.ts";
 const REPORT = "tests/slack-inbound-report.test.ts";
@@ -30,6 +31,7 @@ export const SHARDS = {
     tests: [
       WEBHOOK,
       ANSWERS,
+      MOUNT,
       SOCKET,
       CONTRACT,
       REPORT,

@@ -66,7 +66,7 @@ const post = (event: Record<string, unknown>) =>
     api: slack.api(clock),
     signingSecret: SIGNING_SECRET,
     channelName: CHANNEL_NAME,
-  }).handler(signedRequest(JSON.stringify(event), clock.now().getTime() / 1000));
+  }).handle(signedRequest(JSON.stringify(event), clock.now().getTime() / 1000));
 
 describe("the ask for a missing input (HoldMissingInputTask, #1571)", () => {
   it("renders the node and every expected field — slot, shape and producers — in the card, with no buttons", async () => {
