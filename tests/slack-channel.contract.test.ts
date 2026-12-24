@@ -32,13 +32,6 @@ const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED
 
 const ASK = { input: { amount: 10 }, trail: [] };
 
-/**
- * Told of a click that failed and may be recorded: Slack never sends one again, so its person must hear of it at once. The contract
- * has a vendor that repeats it, and nobody told until its time is up.
- */
-const NOT_KNOWN =
-  "We do not know whether your answer was saved. Look at the card before you answer again.";
-
 async function slackHarness({
   app,
   clock,
@@ -121,11 +114,7 @@ async function slackHarness({
     close: async () => {
       await socketMode?.stop();
     },
-    told: () =>
-      slack
-        .callsTo("chat.postEphemeral")
-        .map((call) => asTyped(String(call.body.text))) // as the person reads it
-        .filter((_, i, all) => i !== all.indexOf(NOT_KNOWN)), // once: said again, the contract hears it
+    told: () => slack.callsTo("chat.postEphemeral").map((call) => asTyped(String(call.body.text))), // as the person reads it
     upstreamEdits: (pauseId) =>
       slack.callsTo("chat.update").filter((call) => call.body.ts === tsOf(pauseId)).length,
     isReplaced: (pauseId) =>
@@ -142,5 +131,6 @@ async function slackHarness({
 channelTransportContract({
   name: "Slack",
   replayWindow: minutes(5),
+  neverRedelivers: true, // the contract answers with clicks, which Slack sends once
   harness: slackHarness,
 });
