@@ -35,7 +35,9 @@ function withoutMention(text: string, botIds: readonly string[]): string {
 }
 
 const objectsOf = (value: unknown): readonly JsonObject[] =>
-  Array.isArray(value) ? value.flatMap((one: unknown) => asObject(one) ?? []) : [];
+  Array.isArray(value)
+    ? value.map((one: unknown) => asObject(one)).filter((one) => one !== undefined)
+    : [];
 
 /** The parts of the message Slack's composer wrote: sections, lists, quotes and code blocks. */
 const blocksOf = (event: JsonObject): readonly JsonObject[] =>
