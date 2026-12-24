@@ -61,6 +61,16 @@ export function clickPayload(options: ClickOptions = {}): Record<string, unknown
 export const formOf = (payload: Record<string, unknown>): string =>
   new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
 
+/** What Slack writes with `<`, `>` or `&` of its own: an address, a mention, and one of the three escaped. */
+const WRITTEN = /<(?:[@#!]|[a-z][a-z0-9+.-]*:)[^<>]*>|&(?:amp|lt|gt);/giu;
+
+/** `text` as an event's `text`; throws for one Slack never sends: it escapes the three when a person types them. */
+function onTheWire(text: string): string {
+  if (/[<>&]/u.test(text.replace(WRITTEN, "")))
+    throw new Error(`Slack escapes "&", "<" and ">" in a message's text: ${text}`);
+  return text;
+}
+
 /** The Events API callback of a threaded reply. */
 export function replyEvent(
   text: string,
@@ -73,7 +83,7 @@ export function replyEvent(
     event: {
       type: "message",
       user: "U_REPLIER",
-      text,
+      text: onTheWire(text),
       channel: "C100",
       ts: "111.500",
       thread_ts: "111.222",
