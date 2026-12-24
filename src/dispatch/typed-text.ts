@@ -61,10 +61,11 @@ function splitText(text: string): Split {
 }
 
 function withoutMention(text: string, botIds: readonly string[]): string {
-  // Stryker disable next-line ArrayDeclaration: id stays undefined, so no mention is stripped
-  const [mention, id] = /^<@([A-Z0-9]+)(?:\|[^>]*)?>[,:]?\s*/u.exec(text) ?? [];
-  if (mention === undefined || id === undefined || !botIds.includes(id)) return text;
-  return text.slice(mention.length);
+  const match = /^<@([A-Z0-9]+)(?:\|[^>]*)?>[,:]?\s*/u.exec(text);
+  if (match === null) return text;
+  // Stryker disable next-line StringLiteral: group 1 ([A-Z0-9]+) always captures a string when the regex matches
+  if (!botIds.includes(match[1] ?? "")) return text;
+  return text.slice(match[0].length);
 }
 
 const objectsOf = (value: unknown): readonly JsonObject[] =>

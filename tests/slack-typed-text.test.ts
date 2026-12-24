@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inboundOf } from "../src/dispatch/slack-inbound.js";
+import { botIdsOf } from "../src/dispatch/typed-text.js";
 import { replyEvent } from "./support/signed.js";
 
 const section = (...elements: object[]) => ({ type: "rich_text_section", elements });
@@ -230,5 +231,7 @@ describe("the leading mention of the bot", () => {
     expect(answer("<@U0PERSON> ten")).toBe("<@U0PERSON> ten");
     expect(answer("ask <@U0BOT> ten")).toBe("ask <@U0BOT> ten");
     expect(answerOf(replyEvent("<@U0BOT> ten"))).toBe("<@U0BOT> ten");
+    expect(botIdsOf({ authorizations })).toStrictEqual(["U0BOT"]);
+    expect(botIdsOf({ authorizations: [{ is_bot: true }] })).toStrictEqual([]);
   });
 });
