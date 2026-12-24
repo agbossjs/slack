@@ -197,7 +197,7 @@ export class PayoutTask {
 }
 ```
 
-- **When it is checked:** at the time of the answer, with `conversations.members` or `usergroups.users.list`; nothing is remembered between two answers. The bot needs `channels:read` (`groups:read` for a private channel it is in) or `usergroups:read`. Slack is asked only when the pause names a group.
+- **When it is checked:** at the time of the answer, with `conversations.members` or `usergroups.users.list`; nothing is remembered between two answers. The bot needs `channels:read` (`groups:read` for a private channel it is in) or `usergroups:read`. Slack is asked only when the pause names a group. A channel with too many members to read within two seconds confirms nobody: assign a user group instead.
 - **When Slack does not confirm it:** a lookup that fails, is rate limited, lacks the scope or takes more than 2 seconds is no membership. Nothing is recorded, the person is told that it could not be checked, and the log has `slack.membership-unchecked` with Slack's error code (`missing_scope`). A person the pause names themselves may answer all the same.
 - **One workspace:** `teamId` of `SlackChannel` is the one workspace whose people may answer. The core refuses anybody else, and a pause whose assignees name another `orgId` fails at the ask. Without it an assignee's `orgId` is compared with the workspace the payload names.
 - **Many tenants:** in an application with a `tenantContext`, give the listener `allTenants: true`; the pause found says whose it is. `resolveTenantId` may name the tenant of a clicked card instead. With neither, the core refuses the lookup, and every answer fails with a 500.
