@@ -139,7 +139,16 @@ export class SlackDispatcher {
     const refused = this.#refusalBefore(inbound, found);
     if (refused !== undefined || found === undefined) return refused ?? GONE;
     const request = this.#requestOf(inbound, found.pauseId);
-    if (request === undefined) return IGNORED;
+    return request === undefined ? IGNORED : this.#record(request, inbound, found, traceContext);
+  }
+
+  /** Records the answer as the person Slack verified, a member of the groups it lists them in. */
+  async #record(
+    request: ResumeRequest,
+    inbound: Verified,
+    found: ChannelPause,
+    traceContext: W3CTraceContext | undefined,
+  ): Promise<Verdict> {
     const { api } = this.#options;
     const groups = found.assigneeGroups ?? [];
     const { actor, isUnchecked } = await membershipOf(api, this.#services, inbound.actor, groups);

@@ -11,6 +11,7 @@ import {
 } from "@agboss/core/testing/contracts";
 import { minutes } from "@agboss/core/units";
 import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
+import { asTyped } from "../src/dispatch/slack-text.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
@@ -105,7 +106,7 @@ async function slackHarness({
     told: () =>
       slack
         .callsTo("chat.postEphemeral")
-        .map((call) => String(call.body.text))
+        .map((call) => asTyped(String(call.body.text))) // as the person reads it
         .filter((text) => text !== NOT_RECORDED),
     upstreamEdits: (pauseId) =>
       slack.callsTo("chat.update").filter((call) => call.body.ts === tsOf(pauseId)).length,

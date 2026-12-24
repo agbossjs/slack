@@ -4,6 +4,8 @@ import {
   Budget,
   BudgetPeriod,
   BudgetScope,
+  ChannelInterpretation,
+  ChannelInterpreter,
   ExternalTask,
   PauseRespondent,
   TenantContext,
@@ -41,6 +43,19 @@ class ReviewStart {}
 @WorkflowFinish({ name: "review-workflow-finish", description: "Reviewed", output: OrderDto })
 class ReviewFinish {}
 
+/** Reads the one reply it knows. */
+@ChannelInterpreter({
+  name: "review-reply-interpreter",
+  description: "Reads the words that ship an order",
+})
+class ReviewReplyInterpreter {
+  interpret({ reply }: { readonly reply: string }): ChannelInterpretation<DecisionDto> {
+    return reply === "ship it"
+      ? ChannelInterpretation.understood({ approved: true })
+      : ChannelInterpretation.notUnderstood("not the words that ship an order");
+  }
+}
+
 /** No `permitAnswer`: who may answer is the core's own rule for assignees. */
 @ExternalTask({
   name: "review-external-task",
@@ -49,6 +64,7 @@ class ReviewFinish {}
   output: DecisionDto,
   respondent: PauseRespondent.Delegate,
   timeout: hours(24),
+  channelInterpreter: ReviewReplyInterpreter,
 })
 export class ReviewTask {
   assign(): readonly PauseAssignee[] | undefined {
@@ -133,5 +149,5 @@ export async function askReview(
     { orderId: "o-1" } as never,
     { threadId: "review-1", tenant: { tenantId: "acme" } } as never,
   );
-  return (run as { readonly status: string }).status;
+  return run.status;
 }

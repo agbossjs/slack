@@ -40,7 +40,7 @@ const matches = (
   pause: ChannelPause,
   { pauseId, externalRef, channel }: ChannelPauseQuery,
 ): boolean =>
-  (channel === undefined || pause.channel === channel) &&
+  pause.channel === channel &&
   (pauseId === undefined
     ? pause.externalRef === externalRef && pause.status === PauseStatus.Pending
     : pause.pauseId === pauseId);

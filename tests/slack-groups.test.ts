@@ -134,7 +134,7 @@ describe("a review for a group is answered by its members, as Slack names them n
     expect(JSON.stringify(slack.callsTo("chat.postMessage")[0]?.body.blocks)).toContain(
       `For: <!subteam^${TEAM_GROUP}>`,
     );
-    expect(await ask.reply('{"approved": true}')).toBe(200);
+    expect(await ask.reply("ship it")).toBe(200);
     expect(await ask.isOpen()).toBe(false);
     expect(slack.callsTo("usergroups.users.list")[0]?.body).toStrictEqual({
       usergroup: TEAM_GROUP,
@@ -274,7 +274,8 @@ describe("a review of one workspace", () => {
   acmeTest(
     "a review for another workspace fails at the ask, before a card is posted",
     async ({ app }) => {
-      expect(await askReview(app, [{ id: ANN, orgId: "T_OTHER" }])).not.toBe("paused");
+      const review = askReview(app, [{ id: ANN, orgId: "T_OTHER" }]);
+      expect(await review.catch(() => "failed")).not.toBe("paused");
       expect(slack.callsTo("chat.postMessage")).toStrictEqual([]);
     },
   );
