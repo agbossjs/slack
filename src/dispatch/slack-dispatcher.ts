@@ -15,6 +15,7 @@ import { membershipOf } from "./membership.js";
 import { findByExternalRef, findByPauseId } from "./pause-lookup.js";
 import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
+import { ToldPeople } from "./told-people.js";
 
 const DEFAULT_MEMORY = 2048;
 
@@ -39,8 +40,7 @@ export class SlackDispatcher {
   readonly #options: SlackInboundOptions;
   readonly #services: SlackServices;
   readonly #seen: OnceLedger<Verdict>;
-  /** The failures people were told of, by answer, and by card and outage. */
-  readonly #failed: OnceLedger<void>;
+  readonly #people: ToldPeople;
   /** How many answers were recorded: an outage ends with the next one. */
   #recorded = 0;
   readonly #inFlight = new Set<Promise<unknown>>();
@@ -51,7 +51,9 @@ export class SlackDispatcher {
     this.#options = options;
     this.#services = services;
     this.#seen = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
-    this.#failed = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
+    this.#people = new ToldPeople(options.memory ?? DEFAULT_MEMORY, (inbound, text) =>
+      tellPerson(options.api, services.logger, inbound, text),
+    );
   }
 
   /** Handles one payload and reports it; never rejects. */
@@ -73,13 +75,11 @@ export class SlackDispatcher {
       delivery.isRepeat = false;
       return this.#answer(inbound, origin);
     };
-    const { outcome, text } = await this.#seen.run(inbound.key, answer, (one) =>
-      isSettled(one.outcome),
-    );
-    const isFailed = outcome === DispatchOutcome.Failed;
-    if (delivery.isRepeat) return isFailed ? outcome : DispatchOutcome.Duplicate;
-    if (text !== undefined)
-      this.#track(isFailed ? this.#tellFailed(inbound, text) : this.#tell(inbound, text));
+    const verdict = await this.#seen.run(inbound.key, answer, (one) => isSettled(one.outcome));
+    const { outcome } = verdict;
+    if (delivery.isRepeat)
+      return outcome === DispatchOutcome.Failed ? outcome : DispatchOutcome.Duplicate;
+    this.#track(this.#people.tell(inbound, verdict, this.#recorded));
     return outcome;
   }
 
@@ -100,18 +100,6 @@ export class SlackDispatcher {
         this.#services.logger.error("slack.answer-unconfirmed", facts);
       return verdict;
     }
-  }
-
-  /** Once for an answer, and once for a card and an outage, however many of the person's answers fail in it. */
-  #tellFailed(inbound: Verified, text: string): Promise<void> {
-    const outage = `${String(this.#recorded)} ${refText(cardOf(inbound))} ${inbound.actor.id} ${text}`;
-    const once = (key: string, tell: () => Promise<void>) =>
-      this.#failed.run(key, tell, () => true);
-    return once(`${inbound.key} ${text}`, () => once(outage, () => this.#tell(inbound, text)));
-  }
-
-  #tell(inbound: Verified, text: string): Promise<void> {
-    return tellPerson(this.#options.api, this.#services.logger, inbound, text);
   }
 
   #track(work: Promise<unknown>): void {

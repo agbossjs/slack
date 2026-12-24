@@ -3,6 +3,7 @@ import {
   ExecutionError,
   PauseClosedReason,
   PauseError,
+  PauseStatus,
   ValidationError,
 } from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
@@ -153,6 +154,20 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     build({ allowedTeamIds: ["T_OTHER"] });
     await listener.handle(click());
     expect((await told()).at(-1)?.text).toBe("You may not answer this request.");
+  });
+
+  it("a closed card is told of once for a person, however often they click; talk in its thread gets no word", async () => {
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.pauses = [{ ...pause, status: PauseStatus.Taken }];
+    for (const triggerId of ["t1", "t2", "t3"]) await listener.handle(click({ triggerId }));
+    await listener.handle(click({ triggerId: "t4", userId: "U_OTHER" }));
+    await listener.handle(reply());
+    expect((await told()).map((one) => [one.user, one.text])).toStrictEqual([
+      ["U_APPROVER", ANSWERED],
+      ["U_OTHER", ANSWERED],
+    ]);
+    expect(app.recorded).toStrictEqual([]);
   });
 
   it("a click not bound to its card is told; a card of another channel's pause answers nothing", async () => {

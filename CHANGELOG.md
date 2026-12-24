@@ -8,6 +8,10 @@
 - **`SlackLogger` has `error`** (agbossjs/agboss#1628): an answer that nobody could confirm for five minutes is logged as an error. Migration: a logger of your own, given as `logger`, needs the method `error` beside its others; the application's own `Logger` needs nothing.
 - **A listener does not start where no answer could be taken** (agbossjs/agboss#1628, agbossjs/agboss#1520): `slackWebhookListener` and `startSlackSocketMode` throw on an instance whose answers nobody continues, and in an application with a `tenantContext` unless `allTenants: true` is given, beside `resolveTenantId` too.
 
+### Changed
+
+- **A closed request is told of once** (agbossjs/agboss#1867): a person who clicks a closed card several times reads that it is closed or answered once. A message in the thread of a closed card gets no word, as before.
+
 ## [0.1.3] — 2026-12-17
 
 ### Added

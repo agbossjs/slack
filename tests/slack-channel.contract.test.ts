@@ -43,6 +43,7 @@ async function slackHarness({
   app,
   clock,
   channel: channelName,
+  isTenantNamed,
 }: ChannelTransportContext): Promise<ChannelTransportHarness> {
   const slack = new FakeSlack();
   const api = slack.api(clock);
@@ -52,10 +53,11 @@ async function slackHarness({
   await channel.send({ ...ASK, pauseId: REPLACED_PAUSE });
   slack.nextTs = CARD.ts;
   const sent = await channel.send({ ...ASK, pauseId: TRANSPORT_PAUSE });
+  const scope = isTenantNamed ? ({ allTenants: true } as const) : {};
   const listener = slackWebhookListener(app, {
     api,
     channelName,
-    allTenants: true,
+    ...scope,
     signingSecret: SIGNING_SECRET,
   });
   const answerPayload = (answer: TransportAnswer, nonce: string) => {
@@ -75,7 +77,7 @@ async function slackHarness({
   let socketMode: ReturnType<typeof startSlackSocketMode> | undefined;
   /** One delivery over Socket Mode, on the connection this pod keeps. */
   const deliver = async (payload: Record<string, unknown>): Promise<undefined> => {
-    const options = { api, sockets: sockets.factory, channelName, allTenants: true } as const;
+    const options = { api, sockets: sockets.factory, channelName, ...scope };
     if (socketMode === undefined) {
       socketMode = startSlackSocketMode(app, options);
       await settle();
