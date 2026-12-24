@@ -196,7 +196,7 @@ A `traceparent` (and `tracestate`) header on a webhook request is handed to `app
 
 - **Repeated sends:** Slack has no idempotency key for `chat.postMessage`, so a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
 - **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
-- **Socket Mode:** an envelope is acknowledged before its answer is applied, as Slack advises; an answer that then fails for a transient reason is logged (`slack.dispatch-failed`) and not redelivered.
+- **Socket Mode:** an envelope is acknowledged once its answer is recorded or can never be. One whose answer fails for a transient reason is not acknowledged and is logged (`slack.dispatch-failed`), so Slack may deliver it again.
 - **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).
 - **Time limit:** a Web API request that Slack does not answer within 30 seconds (`timeout`) fails with the code `timeout`. A `chat.postMessage` may have landed all the same, so the core's repeated send may post a second card.
 

@@ -258,3 +258,77 @@ describe("an acknowledgement means the answer is recorded", () => {
     expect(app.recorded).toHaveLength(1);
   });
 });
+
+/** A thread the app can see and that holds none of its cards. */
+const ELSEWHERE = { thread_ts: "555.000", ts: "555.111" };
+
+describe("people are told only of a card's thread", () => {
+  it("a guest who writes in any other thread is told nothing; below a card they are told that they may not answer", async () => {
+    build({ allowedTeamIds: ["T_ACME"] });
+    expect(await status(reply({ ...ELSEWHERE, user_team: "T_GUEST" }))).toBe(200);
+    expect(await told()).toStrictEqual([]);
+    const below = { ...replyEvent("yes", { user_team: "T_GUEST" }), event_id: "E-guest" };
+    expect(await status(signedRequest(JSON.stringify(below), epoch()))).toBe(200);
+    expect((await told()).map((one) => one.text)).toStrictEqual([REFUSED]);
+    expect(app.recorded).toStrictEqual([]);
+  });
+
+  it("a guest's click is refused in the same words, whether its request is open or not", async () => {
+    build({ allowedTeamIds: ["T_OTHER"] });
+    await status(click());
+    await status(click({ pauseId: "f".repeat(32), triggerId: "t2" }));
+    expect((await told()).map((one) => one.text)).toStrictEqual([REFUSED, REFUSED]);
+  });
+
+  it("while no card can be looked up a reply is told nothing, for its thread may hold none; a click is told", async () => {
+    app.findPauses = () => Promise.reject(new Error("store down"));
+    expect(await status(reply(ELSEWHERE))).toBe(500);
+    expect(await told()).toStrictEqual([]);
+    expect(await status(click())).toBe(500);
+    expect(await told()).toHaveLength(1);
+  });
+});
+
+describe("the choice of the request", () => {
+  it("is the card of the thread alone: a reply in a closed card's thread never answers another, whatever it says", async () => {
+    const other = "e".repeat(32);
+    app.failures = [
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Answered }),
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Answered }),
+    ];
+    const text = `yes ${other} Request id: ${other}`;
+    await status(signedRequest(JSON.stringify(replyEvent(text)), epoch()));
+    expect(app.seen.map((one) => one.request.pauseId)).toStrictEqual([PAUSE]);
+    expect(app.recorded).toStrictEqual([]);
+  });
+});
+
+describe("a reply is recorded as the person typed it", () => {
+  it.each([
+    ["Smith &amp; Co", "Smith & Co"],
+    ["<mailto:a@b.com|a@b.com>", "a@b.com"],
+    ["&amp;amp;", "&amp;"],
+  ])("%s", async (wire, typed) => {
+    await status(signedRequest(JSON.stringify(replyEvent(wire)), epoch()));
+    expect(app.recorded[0]?.request).toMatchObject({ reply: typed });
+  });
+});
+
+describe("an outage is told once for a request, to each person who answers it", () => {
+  const down = () => new Error("store down");
+  const say = (text: string, id: string, extra: Record<string, unknown> = {}) =>
+    status(signedRequest(JSON.stringify({ ...replyEvent(text, extra), event_id: id }), epoch()));
+
+  it("however many of their replies fail; again in the next one, which starts after an answer was recorded", async () => {
+    app.failures = [down(), down(), down()];
+    for (const id of ["E1", "E2"]) expect(await say("ten", id)).toBe(500);
+    expect(await told()).toHaveLength(1);
+    expect(await say("ten", "E3", { user: "U_OTHER" })).toBe(500);
+    expect((await told()).map((one) => one.user)).toStrictEqual([expect.any(String), "U_OTHER"]);
+    // the other card's answer is recorded
+    expect(await say("ten", "E4", { thread_ts: "999.000", ts: "999.111" })).toBe(200);
+    app.failures = [down()];
+    await say("ten", "E5");
+    expect(await told()).toHaveLength(3);
+  });
+});

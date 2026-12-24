@@ -49,7 +49,7 @@ describe("only what the person typed is an answer", () => {
     expect(answerOf(payload)).toBe("ten");
   });
 
-  it("a composed message keeps its links, mentions and marks as Slack's own text spells them", () => {
+  it("a composed message keeps its mentions and marks as Slack's own text spells them, and its words and links as they were typed", () => {
     const payload = composed(
       "&gt; x\n…",
       quote("x"),
@@ -57,7 +57,7 @@ describe("only what the person typed is an answer", () => {
         words("a < b & c > d "),
         { type: "link", url: "https://acme.test/1", text: "one" },
         words(" "),
-        { type: "link", url: "https://acme.test/2" },
+        { type: "link", url: "https://acme.test/2?a=1&b=2" },
         words(" "),
         { type: "user", user_id: "U1" },
         { type: "channel", channel_id: "C1" },
@@ -67,15 +67,22 @@ describe("only what the person typed is an answer", () => {
       ),
     );
     expect(answerOf(payload)).toBe(
-      "a &lt; b &amp; c &gt; d <https://acme.test/1|one> <https://acme.test/2> <@U1><#C1>:ok:today",
+      "a < b & c > d one https://acme.test/2?a=1&b=2 <@U1><#C1>:ok:today",
     );
   });
 
-  it("without a quote or code the text is taken as Slack spells it", () => {
-    expect(answerOf(composed("*ten* &amp; <@U1>", section(words("other"))))).toBe(
-      "*ten* &amp; <@U1>",
+  it("without a quote or code the text alone is read", () => {
+    expect(answerOf(composed("*ten* &amp; <@U1>", section(words("other"))))).toBe("*ten* & <@U1>");
+    expect(answerOf(replyEvent("a -&gt; b"))).toBe("a -> b");
+  });
+
+  it("each character is decoded once, with a quote and without", () => {
+    expect(answerOf(replyEvent("&amp;amp; &amp;gt; x"))).toBe("&amp; &gt; x");
+    // a line that starts with a typed "&gt;" is no quote
+    expect(answerOf(replyEvent("&amp;gt; x"))).toBe("&gt; x");
+    expect(answerOf(composed("&gt; x\n&amp;amp;", quote("x"), section(words("&amp;"))))).toBe(
+      "&amp;",
     );
-    expect(answerOf(replyEvent("a -&gt; b"))).toBe("a -&gt; b");
   });
 
   it.each([

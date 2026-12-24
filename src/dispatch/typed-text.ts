@@ -1,15 +1,16 @@
 import { asObject, textOf, type JsonObject } from "../support/json.js";
+import { asTyped } from "./slack-text.js";
 
 /**
  * What a person typed in a message. A card shows a line that would answer it, so a person who quotes it and asks "why so
  * much?" must not be read as having answered with the quoted line: quotes, code blocks and the leading mention of the
- * bot are left out. A forwarded message is an attachment, which is never read. `undefined`: nothing typed is left.
+ * bot are left out, and Slack's own spelling of characters and addresses is undone last (`asTyped`). A forwarded message is an attachment, which is never read. `undefined`: nothing typed is left.
  */
 export function typedTextOf(event: JsonObject, botIds: readonly string[]): string | undefined {
   const rich = blocksOf(event);
   // the blocks say where a quote ends; the text alone may not mark every line of it
   const typed = rich.some(isCited) ? typedIn(rich) : withoutCited(textOf(event.text) ?? "");
-  return textOf(withoutMention(typed.trim(), botIds));
+  return textOf(asTyped(withoutMention(typed.trim(), botIds)));
 }
 
 /** The bot users Slack delivered the event to. */
@@ -85,4 +86,4 @@ function spelled(element: JsonObject): string {
 }
 
 const linkOf = (url: string, text: string): string =>
-  text === "" ? `<${url}>` : `<${url}|${escaped(text)}>`;
+  text === "" ? `<${escaped(url)}>` : `<${escaped(url)}|${escaped(text)}>`;
