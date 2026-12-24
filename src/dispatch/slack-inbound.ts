@@ -116,7 +116,7 @@ const isPersonsMessage = (event: JsonObject): boolean =>
 /** A message event that is a person's typed reply inside a thread; `undefined` for anything else. */
 function threadedReplyOf(
   event: JsonObject,
-  botIds: readonly (string | undefined)[],
+  botIds: readonly string[],
 ):
   | {
       thread: SlackMessageRef;

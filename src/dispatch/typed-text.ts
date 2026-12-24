@@ -24,10 +24,7 @@ interface Split {
  * leading mention of the bot are left out, and Slack's own spelling of characters and addresses is undone last
  * (`asTyped`). A forwarded message is an attachment, which is never read. `undefined`: nothing typed is left.
  */
-export function typedReplyOf(
-  event: JsonObject,
-  botIds: readonly (string | undefined)[],
-): TypedReply | undefined {
+export function typedReplyOf(event: JsonObject, botIds: readonly string[]): TypedReply | undefined {
   const rich = blocksOf(event);
   // the blocks say where a quote ends; the text alone may not mark every line of it
   const split = rich.some(isCited) ? splitBlocks(rich) : splitText(textOf(event.text) ?? "");
@@ -38,10 +35,11 @@ export function typedReplyOf(
 }
 
 /** The bot users Slack delivered the event to. */
-export const botIdsOf = (payload: JsonObject): readonly (string | undefined)[] =>
-  objectsOf(payload.authorizations)
-    .filter((one) => one.is_bot === true)
-    .map((one) => textOf(one.user_id));
+export const botIdsOf = (payload: JsonObject): readonly string[] =>
+  objectsOf(payload.authorizations).flatMap((one) => {
+    const id = textOf(one.user_id);
+    return one.is_bot === true && id !== undefined ? [id] : [];
+  });
 
 const CODE_BLOCK = /```([\s\S]*?)```/gu;
 /** Stands for a code block while quotes are looked for; Slack takes this character out of a message. */
@@ -62,10 +60,11 @@ function splitText(text: string): Split {
   return { typed: without(marked), above: without(marked.slice(0, last?.index ?? 0)), hasCode };
 }
 
-function withoutMention(text: string, botIds: readonly (string | undefined)[]): string {
-  const match = /^<@([A-Z0-9]+)(?:\|[^>]*)?>[,:]?\s*/u.exec(text);
-  if (match === null) return text;
-  return botIds.includes(String(match[1])) ? text.slice(match[0].length) : text;
+function withoutMention(text: string, botIds: readonly string[]): string {
+  // Stryker disable next-line ArrayDeclaration: id stays undefined, so no mention is stripped
+  const [mention, id] = /^<@([A-Z0-9]+)(?:\|[^>]*)?>[,:]?\s*/u.exec(text) ?? [];
+  if (mention === undefined || id === undefined || !botIds.includes(id)) return text;
+  return text.slice(mention.length);
 }
 
 const objectsOf = (value: unknown): readonly JsonObject[] =>

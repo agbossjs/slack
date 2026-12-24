@@ -290,6 +290,54 @@ describe("group membership checks and failures", () => {
     expect(await status(click())).toBe(200);
     expect((await told()).map((one) => one.text)).toStrictEqual([REFUSED]);
   });
+
+  it("skips Slack lookups and keeps the original actor when a pause names no groups", async () => {
+    expect(await status(click())).toBe(200);
+    expect(slack.callsTo("conversations.members")).toStrictEqual([]);
+    expect(slack.callsTo("usergroups.users.list")).toStrictEqual([]);
+    const actor = app.seen[0]?.options?.actor;
+    expect(actor).toStrictEqual({ id: "U_APPROVER", orgId: "T_ACME" });
+    expect(Object.isFrozen(actor)).toBe(false);
+  });
+});
+
+describe("action and reply verdicts across pause presence and team access", () => {
+  it.each([
+    ["action", true, true, true, []],
+    ["action", true, false, false, [REFUSED]],
+    ["action", false, true, false, [GONE]],
+    ["action", false, false, false, [REFUSED]],
+    ["reply", true, true, true, []],
+    ["reply", true, false, false, [REFUSED]],
+    ["reply", false, true, false, []],
+    ["reply", false, false, false, []],
+  ] as const)(
+    "%s with found=%s and teamAllowed=%s -> recorded=%s",
+    async (kind, hasPause, isAllowed, isRecorded, messages) => {
+      if (!hasPause) app.pauses.length = 0;
+      build({ allowedTeamIds: [isAllowed ? "T_ACME" : "T_OTHER"] });
+      const request = kind === "action" ? click() : reply();
+      expect(await status(request)).toBe(200);
+      expect(app.recorded).toHaveLength(isRecorded ? 1 : 0);
+      expect((await told()).map((one) => one.text)).toStrictEqual(messages);
+    },
+  );
+
+  it.each([
+    ["reply", []],
+    ["action", [REFUSED]],
+  ] as const)(
+    "an unbound %s from a refused team matches the pre-refactor verdict",
+    async (kind, messages) => {
+      const [pause] = app.pauses;
+      if (pause === undefined) throw new Error("the application has a pause");
+      app.findPauses = () => Promise.resolve({ items: [{ ...pause, channel: "other-channel" }] });
+      build({ allowedTeamIds: ["T_OTHER"] });
+      expect(await status(kind === "action" ? click() : reply())).toBe(200);
+      expect(app.recorded).toHaveLength(0);
+      expect((await told()).map((one) => one.text)).toStrictEqual(messages);
+    },
+  );
 });
 
 describe("an acknowledgement means the answer is recorded", () => {

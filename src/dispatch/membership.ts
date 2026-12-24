@@ -17,11 +17,6 @@ export interface Membership {
   readonly isUnchecked: boolean;
 }
 
-/** The lookup timed out before Slack answered. */
-class LookupTimeoutError extends Error {
-  override readonly name = "timeout";
-}
-
 /** Whether Slack lists `user` in `group` now; `undefined`: it did not say, which is no membership. */
 async function isMember(
   api: SlackApiClient,
@@ -34,7 +29,17 @@ async function isMember(
     return isUserGroupId(group) ? api.isInUserGroup(group, user, signal) : Promise.resolve(false);
   };
   try {
-    return await withinLimit(clock, LOOKUP_LIMIT, lookup, () => new LookupTimeoutError());
+    return await withinLimit(
+      clock,
+      LOOKUP_LIMIT,
+      lookup,
+      () =>
+        new SlackApiError(
+          // Stryker disable next-line StringLiteral: SlackApiError.method is never read; only error.code is logged
+          "lookup",
+          "timeout",
+        ),
+    );
   } catch (error) {
     const reason = error instanceof SlackApiError ? error.code : errorName(error);
     logger.warn("slack.membership-unchecked", { reason });
@@ -52,6 +57,7 @@ export async function membershipOf(
   person: PauseActor,
   groups: readonly string[],
 ): Promise<Membership> {
+  if (groups.length === 0) return { actor: person, isUnchecked: false };
   const found = await Promise.all(groups.map((group) => isMember(api, services, person.id, group)));
   const proven = groups.filter((_, index) => found[index] === true);
   return {

@@ -213,6 +213,7 @@ describe("a forwarded message is never an answer", () => {
 describe("the leading mention of the bot", () => {
   const authorizations = [
     { enterprise_id: null, team_id: "T_ACME", user_id: "U0BOT", is_bot: true },
+    { enterprise_id: null, team_id: "T_ACME", is_bot: true },
     { enterprise_id: null, team_id: "T_ACME", user_id: "U0PERSON", is_bot: false },
   ];
   const answer = (text: string) => answerOf({ ...replyEvent(text), authorizations });

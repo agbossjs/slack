@@ -5,7 +5,10 @@ import type { SlackInboundOptions } from "./dispatcher-options.js";
 
 /** `resolveTenantId` failed for the pause of a reply: its thread has a card of this listener, so its writer is told. */
 export class TenantNotResolvedError extends Error {
-  override readonly name = "TenantNotResolvedError";
+  constructor(cause: unknown) {
+    super("resolveTenantId failed", { cause });
+    this.name = "TenantNotResolvedError";
+  }
 }
 
 /** Whose pauses are looked up: the tenant's, every tenant's when the listener serves them all, else the application's one. */
@@ -51,8 +54,8 @@ export async function findByExternalRef(
   let tenantId: string | undefined;
   try {
     tenantId = await options.resolveTenantId?.(pause.pauseId);
-  } catch {
-    throw new TenantNotResolvedError();
+  } catch (cause) {
+    throw new TenantNotResolvedError(cause);
   }
   return tenantId === undefined || tenantId === pause.tenantId ? pause : undefined;
 }
