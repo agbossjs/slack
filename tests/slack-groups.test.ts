@@ -10,6 +10,7 @@ import { beforeEach, describe, expect } from "vitest";
 import {
   SlackChannel,
   slackWebhookListener,
+  startSlackSocketMode,
   type SlackApiClient,
   type SlackInboundOptions,
 } from "../src/index.js";
@@ -282,26 +283,31 @@ describe("a review of one workspace", () => {
 });
 
 describe("the tenants a listener serves", () => {
-  test("without allTenants an application of many tenants is asked for none: nothing is recorded", async ({
+  test("without allTenants no listener starts, beside resolveTenantId too: a reply names no pause", async ({
     app,
     clock,
   }) => {
-    const ask = await asked(app, clock, undefined, { allTenants: undefined });
-    expect(await ask.click()).toBe(500);
-    expect(await ask.isOpen()).toBe(true);
+    await app.ready();
+    const refused = /^\[channel\.tenant-not-named\]/u;
+    const options = { api: slack.api(clock), channelName: "review-slack" };
+    const webhook = { ...options, signingSecret: SIGNING_SECRET };
+    expect(() => slackWebhookListener(app, webhook)).toThrow(refused);
+    expect(() => slackWebhookListener(app, { ...webhook, resolveTenantId: () => "acme" })).toThrow(
+      refused,
+    );
+    expect(() => startSlackSocketMode(app, options)).toThrow(refused);
   });
 
-  test("resolveTenantId names the click's tenant, and another tenant's pause is not found", async ({
+  test("resolveTenantId names the tenant of a click and of a reply, and another tenant's pause is not found", async ({
     app,
     clock,
   }) => {
     let tenantId = "beta";
-    const ask = await asked(app, clock, undefined, {
-      allTenants: undefined,
-      resolveTenantId: () => tenantId,
-    });
+    const ask = await asked(app, clock, undefined, { resolveTenantId: () => tenantId });
     expect(await ask.click()).toBe(200);
+    expect(await ask.reply("approve")).toBe(200);
     expect(await ask.isOpen()).toBe(true);
+    expect(await ask.told()).toHaveLength(1);
     tenantId = "acme";
     expect(await ask.click()).toBe(200);
     expect(await ask.isOpen()).toBe(false);

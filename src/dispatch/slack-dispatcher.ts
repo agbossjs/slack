@@ -46,7 +46,7 @@ export class SlackDispatcher {
   readonly #inFlight = new Set<Promise<unknown>>();
 
   constructor(app: SlackPauseApp, options: SlackInboundOptions, services: SlackServices) {
-    assertTakesChannelAnswers(app);
+    assertTakesChannelAnswers(app, { isTenantNamed: options.allTenants === true });
     this.#app = app;
     this.#options = options;
     this.#services = services;

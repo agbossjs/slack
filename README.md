@@ -200,8 +200,9 @@ export class PayoutTask {
 
 - **When it is checked:** at the time of the answer, with `conversations.members` or `usergroups.users.list`; nothing is remembered between two answers. The bot needs `channels:read` (`groups:read` for a private channel it is in) or `usergroups:read`. Slack is asked only when the pause names a group. A channel with too many members to read within two seconds confirms nobody: assign a user group instead.
 - **When Slack does not confirm it:** a lookup that fails, is rate limited, lacks the scope or takes more than 2 seconds is no membership. Nothing is recorded, the person is told that it could not be checked, and the log has `slack.membership-unchecked` with Slack's error code (`missing_scope`). A person the pause names themselves may answer all the same.
+- **A public channel:** whoever joins it is a member and may answer. Assign a private channel, a user group or named people to limit it.
 - **One workspace:** `teamId` of `SlackChannel` is the one workspace whose people may answer. The core refuses anybody else, and a pause whose assignees name another `orgId` fails at the ask. Without it an assignee's `orgId` is compared with the workspace the payload names.
-- **Many tenants:** in an application with a `tenantContext`, give the listener `allTenants: true`; the pause found says whose it is. `resolveTenantId` may name the tenant of a clicked card instead. With neither, the core refuses the lookup, and every answer fails with a 500.
+- **Many tenants:** in an application with a `tenantContext`, give the listener `allTenants: true`; the pause found says whose it is. Without it the listener does not start (`[channel.tenant-not-named]`). `resolveTenantId` may name the tenant a pause must be of as well: an answer to another tenant's pause is then not taken.
 
 ## How does @agboss/slack keep a card true?
 
@@ -235,7 +236,8 @@ A `traceparent` (and `tracestate`) header on a webhook request is handed to `app
 `@agboss/slack` 0.1.3 keeps its memory in the process and relies on the core for what must hold across pods, so a few things are by design. Each limit below is a constant or an option in the source, and none of them is hidden by a retry.
 
 - **Repeated sends:** Slack has no idempotency key for `chat.postMessage`, so a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
-- **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
+- **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core, but a person may read the same words twice.
+- **A message edited or deleted meanwhile:** a reply counts as Slack first delivered it. When its delivery failed and is repeated, the package does not ask whether the person has edited or deleted it since.
 - **Socket Mode:** an envelope is acknowledged once its answer is recorded or can never be. One whose answer fails for a transient reason is not acknowledged and is logged (`slack.dispatch-failed`), so Slack may deliver it again, for five minutes after the answer was given.
 - **When Slack's repeats are used up:** Slack repeats a message event three times (almost at once, after a minute, after five) and a click never. At the last repeat an answer that still fails is let go, and the person is told to look at the card. This package keeps no copy: the pause stays open unless the answer was recorded after all, and its card can still be answered. If the last repeat never reaches this process, the person has only the first text.
 - **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).

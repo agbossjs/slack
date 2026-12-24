@@ -42,5 +42,7 @@ export async function findByExternalRef(
   const [pause, ...others] = items.filter(
     (one) => one.status === PauseStatus.Pending && one.externalRef === externalRef,
   );
-  return others.length === 0 ? pause : undefined;
+  if (pause === undefined || others.length > 0) return undefined;
+  const tenantId = await options.resolveTenantId?.(pause.pauseId);
+  return tenantId === undefined || tenantId === pause.tenantId ? pause : undefined;
 }

@@ -20,13 +20,13 @@ export interface SlackInboundOptions {
   /** Only these workspaces' people may answer (`team.id`); absent: any workspace of the Slack app. */
   readonly allowedTeamIds?: readonly string[];
   /**
-   * The tenant of a clicked card's pause when the application knows it (a routing table); absent, or `undefined` for this
-   * pause: `allTenants` says where it is looked for.
+   * The tenant a pause must be of, when the application knows it (a routing table): a click or a reply to another tenant's is
+   * not taken. Absent, or `undefined` for this pause: the pause found says whose it is.
    */
   readonly resolveTenantId?: (pauseId: string) => string | undefined | Promise<string | undefined>;
   /**
    * The listener serves every tenant of an application with a `tenantContext`: the pause found says whose it is. Required
-   * there, but for clicks `resolveTenantId` names a tenant of; without it the core refuses the lookup and no answer is taken.
+   * there, beside `resolveTenantId` too (a reply names a message and no pause id): without it the listener does not start.
    */
   readonly allTenants?: true | undefined;
   /** Where a payload set aside is reported; default the application's `Logger` (`app.resolve(Logger)`). */

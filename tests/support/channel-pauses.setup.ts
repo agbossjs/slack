@@ -19,8 +19,8 @@ vi.mock("@agboss/core/channel-transport", async (importOriginal) => {
     ...core,
     findChannelPauses: (app: object, query: ChannelPauseQuery) =>
       isFake(app) ? app.findPauses(query) : core.findChannelPauses(app, query),
-    assertTakesChannelAnswers: (app: object) => {
-      if (!isFake(app)) core.assertTakesChannelAnswers(app);
+    assertTakesChannelAnswers: (app: object, scope: { readonly isTenantNamed: boolean }) => {
+      if (!isFake(app)) core.assertTakesChannelAnswers(app, scope);
     },
   };
 });
