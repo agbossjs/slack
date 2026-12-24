@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PauseActor } from "@agboss/core";
 import type { SlackMessageRef } from "../client/slack-api.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
+import { asTyped } from "./slack-text.js";
 
 /** Who acted, as Slack names them: always with a team. */
 export interface SlackActor extends PauseActor {
@@ -132,7 +133,7 @@ function replyOf(payload: JsonObject): SlackInbound {
     kind: "reply",
     key: `e:${textOf(payload.event_id) ?? digestOf(payload)}`,
     thread: reply.thread,
-    text: reply.text,
+    text: asTyped(reply.text),
   };
 }
 

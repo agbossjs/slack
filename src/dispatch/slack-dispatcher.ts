@@ -74,10 +74,12 @@ export class SlackDispatcher {
   /** The outcome of this delivery; a repeat of one handled before, or being handled, is a duplicate unless that failed. */
   async #once(inbound: Verified, trace: W3CTraceContext | undefined): Promise<DispatchOutcome> {
     // the ledger calls the work at once or not at all: not called, this delivery repeats an earlier one
-    const delivery = { isRepeat: true };
-    const handle = (): Promise<Verdict> => {
+    const delivery = { isRepeat: true, isOfCard: inbound.kind === "action" };
+    const handle = async (): Promise<Verdict> => {
       delivery.isRepeat = false;
-      return this.#handle(inbound, trace);
+      const found = await this.#find(inbound);
+      delivery.isOfCard ||= found !== undefined;
+      return this.#handle(inbound, found, trace);
     };
     try {
       const { outcome, text } = await this.#seen.run(inbound.key, handle, (one) =>
@@ -89,7 +91,8 @@ export class SlackDispatcher {
     } catch (error) {
       this.#services.logger.warn("slack.dispatch-failed", { error: errorName(error) });
       const tell = (): Promise<void> => this.#tell(inbound, FAILED_TEXT[inbound.kind]);
-      this.#track(this.#failed.run(inbound.key, tell, () => true));
+      // a reply whose thread is not known to hold a card may be any talk of the workspace
+      if (delivery.isOfCard) this.#track(this.#failed.run(inbound.key, tell, () => true));
       return DispatchOutcome.Failed;
     }
   }
@@ -115,11 +118,24 @@ export class SlackDispatcher {
     while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
   }
 
-  async #handle(inbound: Verified, traceContext: W3CTraceContext | undefined): Promise<Verdict> {
+  /** Why the payload cannot answer the pause it was `found` to be for. */
+  #refusalBefore(inbound: Verified, found: ChannelPause | undefined): Verdict | undefined {
+    const isBound = found !== undefined && this.#isBound(found, inbound);
+    // a thread that holds no card of this listener is other people's talk: nobody there is told anything
+    if (inbound.kind === "reply" && !isBound)
+      return found === undefined ? IGNORED : unboundOf(inbound);
     if (!this.#teamAllowed(inbound)) return REFUSED;
-    const found = await this.#find(inbound);
-    if (found === undefined) return inbound.kind === "action" ? GONE : IGNORED;
-    if (!this.#isBound(found, inbound)) return unboundOf(inbound);
+    if (found === undefined) return GONE;
+    return isBound ? undefined : unboundOf(inbound);
+  }
+
+  async #handle(
+    inbound: Verified,
+    found: ChannelPause | undefined,
+    traceContext: W3CTraceContext | undefined,
+  ): Promise<Verdict> {
+    const refused = this.#refusalBefore(inbound, found);
+    if (refused !== undefined || found === undefined) return refused ?? GONE;
     const request = this.#requestOf(inbound, found.pauseId);
     if (request === undefined) return IGNORED;
     try {
