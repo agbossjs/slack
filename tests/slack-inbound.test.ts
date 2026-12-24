@@ -117,11 +117,18 @@ describe("reading a threaded reply", () => {
     expect(inboundOf(without(replyEvent("fine"), path)).kind).toBe("ignore");
   });
 
+  it("reads a reply also sent to the channel: `thread_broadcast` is a person's answer too", () => {
+    expect(inboundOf(replyEvent("fine", { subtype: "thread_broadcast" }))).toStrictEqual(
+      inboundOf(replyEvent("fine")),
+    );
+  });
+
   it("ignores events that are not a person's plain message", () => {
     for (const extra of [
       { type: "reaction_added" },
       { subtype: "bot_message" },
       { bot_id: "B1" },
+      { subtype: "thread_broadcast", bot_id: "B1" },
       { ts: "111.222" },
     ])
       expect(inboundOf(replyEvent("x", extra)).kind).toBe("ignore");

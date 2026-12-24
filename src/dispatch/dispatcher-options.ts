@@ -8,6 +8,7 @@ export interface SlackInboundOptions {
   /**
    * The `@Channel` name of the Slack channel: a pause asked through another channel (Telegram, GitHub)
    * cannot be answered from Slack. Strongly advised; with several Slack channels, one listener each.
+   * It is also the name the inbound metric is told of (`"slack"` when absent).
    */
   readonly channelName?: string;
   /** Only these workspaces' people may answer (`team.id`); absent: any workspace of the Slack app. */

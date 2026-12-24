@@ -117,7 +117,9 @@ describe("SlackApiClient", () => {
 
 const stubClock = (delays: number[]) => ({
   now: () => new Date("2026-01-05T09:00:00.000Z"),
-  sleep: (delay: number) => {
+  sleep: (delay: number, signal?: AbortSignal) => {
+    // a sleep with a signal is a call's own time limit, not a wait between two calls
+    if (signal !== undefined) return new Promise<void>(() => undefined);
     delays.push(delay);
     return Promise.resolve();
   },
@@ -322,5 +324,67 @@ describe("SlackApiClient rate limits", () => {
     const api = new SlackApiClient({ botToken: "t", clock: stubClock(delays), fetch: failing });
     await expect(api.postMessage(message)).rejects.toMatchObject({ code: "http_500" });
     expect([count, delays]).toStrictEqual([1, []]);
+  });
+});
+
+describe("SlackApiClient time limit", () => {
+  /** A `fetch` that never answers, and the signals it was given. */
+  const silent = (signals: (AbortSignal | null | undefined)[]): typeof fetch => {
+    return (_input, init) => {
+      signals.push(init?.signal);
+      return new Promise<Response>(() => undefined);
+    };
+  };
+  const outcomeOf = async (virtual: VirtualClock, api: SlackApiClient, wait: number[]) => {
+    let outcome: unknown = "waiting";
+    const seen: unknown[] = [];
+    void api.postMessage(message).catch((error: unknown) => {
+      outcome = error;
+    });
+    for (const one of wait) {
+      await settle();
+      await virtual.advance(seconds(one));
+      await settle();
+      seen.push(outcome);
+    }
+    return seen;
+  };
+
+  it("gives up a call Slack never answers after 30 s, and aborts it", async () => {
+    const [virtual, signals] = [clock(), [] as (AbortSignal | null | undefined)[]];
+    const api = new SlackApiClient({ botToken: "t", clock: virtual, fetch: silent(signals) });
+    const [before, after] = await outcomeOf(virtual, api, [29, 1]);
+    expect(before).toBe("waiting");
+    expect(after).toBeInstanceOf(SlackApiError);
+    expect(after).toMatchObject({ method: "chat.postMessage", code: "timeout" });
+    expect(signals.map((one) => one?.aborted)).toStrictEqual([true]);
+  });
+
+  it("covers the body too, and takes the limit of its options", async () => {
+    const virtual = clock();
+    const stuck = new ReadableStream<Uint8Array>();
+    const api = new SlackApiClient({
+      botToken: "t",
+      clock: virtual,
+      fetch: () => Promise.resolve(new Response(stuck)),
+      timeout: seconds(5),
+    });
+    const [before, after] = await outcomeOf(virtual, api, [4, 1]);
+    expect(before).toBe("waiting");
+    expect(after).toMatchObject({ code: "timeout" });
+  });
+
+  it("leaves no timer behind an answered call", async () => {
+    const signals: AbortSignal[] = [];
+    const virtual = clock();
+    const watched = {
+      now: () => virtual.now(),
+      sleep: (delay: Parameters<VirtualClock["sleep"]>[0], signal?: AbortSignal) => {
+        if (signal !== undefined) signals.push(signal);
+        return virtual.sleep(delay, signal);
+      },
+    };
+    await new FakeSlack().api(watched).postMessage(message);
+    expect(signals.map((one) => one.aborted)).toStrictEqual([true]);
   });
 });

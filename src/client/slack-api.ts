@@ -2,6 +2,7 @@ import { AllowAmbientEffects } from "@agboss/core";
 import { seconds } from "@agboss/core/units";
 import type { SlackClock } from "../support/clock.js";
 import { SlackApiError } from "../support/errors.js";
+import { withinLimit } from "../support/time-limit.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
 import { resolveSecret, type SecretSource } from "../support/secret.js";
 import type { SlackBlock } from "../blocks/slack-block.js";
@@ -19,6 +20,8 @@ export interface SlackApiOptions {
   readonly baseUrl?: string;
   /** How many times a 429 is waited out and retried; default 3. */
   readonly maxRateLimitRetries?: number;
+  /** How long one request may take, its answer's body included, before it is given up as `timeout`; default 30 s. */
+  readonly timeout?: ReturnType<typeof seconds>;
 }
 
 /** A message to post or to replace. `text` is the notification text and the fallback of the blocks. */
@@ -36,6 +39,13 @@ export interface SlackMessageRef {
 }
 
 const MAX_RETRY_AFTER_SECONDS = 60;
+const DEFAULT_TIMEOUT = seconds(30);
+
+/** One HTTP answer, its body read (`undefined`: not JSON). */
+interface Answer {
+  readonly response: Response;
+  readonly body: unknown;
+}
 
 /**
  * The few Slack Web API methods this package needs, over the platform's `fetch` — no Slack SDK. It
@@ -88,24 +98,38 @@ export class SlackApiClient {
   }
 
   async #call(method: string, token: SecretSource, payload: JsonObject): Promise<JsonObject> {
-    const send = this.#options.fetch ?? fetch;
-    const base = this.#options.baseUrl ?? "https://slack.com/api";
     const limit = this.#options.maxRateLimitRetries ?? 3;
     for (let attempt = 0; ; attempt += 1) {
-      const response = await send(`${base}/${method}`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await resolveSecret(token, `the token of ${method}`)}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        body: JSON.stringify(payload),
-      });
-      if (response.status === 429 && attempt < limit) {
-        await this.#options.clock.sleep(retryAfterOf(response));
+      const authorization = `Bearer ${await resolveSecret(token, `the token of ${method}`)}`;
+      const answer = await withinLimit(
+        this.#options.clock,
+        this.#options.timeout ?? DEFAULT_TIMEOUT,
+        (signal) => this.#send(method, authorization, payload, signal),
+        () => new SlackApiError(method, "timeout"),
+      );
+      if (answer.response.status === 429 && attempt < limit) {
+        await this.#options.clock.sleep(retryAfterOf(answer.response));
         continue;
       }
-      return answerOf(method, response);
+      return resultOf(method, answer);
     }
+  }
+
+  async #send(
+    method: string,
+    authorization: string,
+    payload: JsonObject,
+    signal: AbortSignal,
+  ): Promise<Answer> {
+    const send = this.#options.fetch ?? fetch;
+    const base = this.#options.baseUrl ?? "https://slack.com/api";
+    const response = await send(`${base}/${method}`, {
+      method: "POST",
+      headers: { authorization, "content-type": "application/json; charset=utf-8" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    return { response, body: await response.json().catch(() => undefined) };
   }
 }
 
@@ -116,9 +140,9 @@ function retryAfterOf(response: Response): ReturnType<typeof seconds> {
   return seconds(valid ? Math.min(given, MAX_RETRY_AFTER_SECONDS) : 1);
 }
 
-async function answerOf(method: string, response: Response): Promise<JsonObject> {
+function resultOf(method: string, { response, body: read }: Answer): JsonObject {
   if (!response.ok) throw new SlackApiError(method, `http_${String(response.status)}`);
-  const body = asObject(await response.json().catch(() => undefined));
+  const body = asObject(read);
   if (body === undefined) throw new SlackApiError(method, "invalid_response");
   if (body.ok !== true) throw new SlackApiError(method, textOf(body.error) ?? "unknown_error");
   return body;

@@ -10,6 +10,7 @@ import {
   type ChannelPauseReassignedEvent,
   type ChannelPauseTimeoutChangedEvent,
 } from "@agboss/core";
+import { howToAnswer, missingInputOf } from "../blocks/missing-input.js";
 import { pauseCard, type Card, type CardContext } from "../blocks/pause-card.js";
 import { APPROVAL_BUTTONS, type SlackButton } from "../blocks/slack-button.js";
 import type { SlackApiClient, SlackMessageRef } from "../client/slack-api.js";
@@ -22,7 +23,10 @@ export interface SlackChannelOptions {
   readonly api: SlackApiClient;
   /** The Slack channel (or user) id cards are posted to. */
   readonly channel: string | ((ask: { readonly assignees?: readonly string[] }) => string);
-  /** Default Approve / Reject (`ApprovalDecision`); an `@ExternalTask` lists its own answers. */
+  /**
+   * Default Approve / Reject (`ApprovalDecision`); an `@ExternalTask` lists its own answers. The ask of
+   * `HoldMissingInputTask` has none by default: it is answered with the value, in the card's thread.
+   */
   readonly buttons?: readonly SlackButton[];
   /** The card's title from what the pause asks; default names the tool, or says a task is waiting. */
   readonly title?: (context: CardContext) => string;
@@ -132,8 +136,12 @@ export class SlackChannel<TTarget = never> {
 
   #cardOf(context: CardContext, pauseId: string, shape: CardShape): Card {
     const title = (this.#options.title ?? defaultTitle)(context);
-    const buttons = shape.open ? (this.#options.buttons ?? APPROVAL_BUTTONS) : [];
-    return pauseCard({ ...context, title }, { pauseId, buttons, status: shape.status });
+    if (!shape.open)
+      return pauseCard({ ...context, title }, { pauseId, buttons: [], status: shape.status });
+    const missing = missingInputOf(context.input);
+    const buttons = this.#options.buttons ?? (missing === undefined ? APPROVAL_BUTTONS : []);
+    const hint = missing === undefined ? undefined : howToAnswer(missing);
+    return pauseCard({ ...context, title }, { pauseId, buttons, status: shape.status, hint });
   }
 
   /**

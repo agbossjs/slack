@@ -1,3 +1,4 @@
+import type { W3CTraceContext } from "@agboss/core";
 import { asObject, parseObject, textOf } from "../support/json.js";
 import { inboundOf, type SlackInbound } from "../dispatch/slack-inbound.js";
 
@@ -23,6 +24,19 @@ export type PayloadRead =
 /** A header's value whatever the case of its name. */
 export function headerOf(request: SlackWebhookRequest, name: string): string | undefined {
   return Object.entries(request.headers).find(([key]) => key.toLowerCase() === name)?.[1];
+}
+
+/**
+ * The W3C trace context a request came with (#1611): Slack sends none itself, but a proxy or a collector in front of
+ * the route may, and the resume then continues that trace. Passed as it came: the core ignores one that is not valid.
+ */
+export function traceContextOf(request: SlackWebhookRequest): W3CTraceContext | undefined {
+  const traceparent = headerOf(request, "traceparent");
+  if (traceparent === undefined || traceparent === "") return undefined;
+  const tracestate = headerOf(request, "tracestate");
+  return tracestate === undefined || tracestate === ""
+    ? { traceparent }
+    : { traceparent, tracestate };
 }
 
 /** Interactivity posts `payload=<json>` as a form; the Events API posts JSON. */
