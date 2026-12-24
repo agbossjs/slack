@@ -75,10 +75,10 @@ function groupMention(id: string): string[] {
   return isUserGroupId(id) ? [`<!subteam^${id}>`] : [];
 }
 
-function peopleLine({ assignees = [], assigneeGroups = [] }: CardContext): string[] {
+function peopleLine({ assignees, assigneeGroups }: CardContext): string[] {
   const people = [
-    ...assigneeGroups.flatMap(groupMention),
-    ...assignees.filter(isUserId).map((id) => `<@${id}>`),
+    ...(assigneeGroups?.flatMap(groupMention) ?? []),
+    ...(assignees?.filter(isUserId).map((id) => `<@${id}>`) ?? []),
   ];
   if (people.length === 0) return [];
   const named = people.slice(0, MAX_PEOPLE);

@@ -37,6 +37,28 @@ describe("a card never hides a field in silence", () => {
     );
   });
 
+  it("shows every field when they fill the section to the last character, and drops one when it is one longer", () => {
+    const hint = "Reply in this thread";
+    // the room is kept for the longest line on hidden fields, so that it always fits
+    const longest = `_and ${String(Number.MAX_SAFE_INTEGER)} more fields not shown_`;
+    const room = 2900 - `${longest}\n${hint}\n`.length;
+    const full = fieldsOf(9, "v".repeat(300));
+    const used = Object.keys(full).length * ("*k0:* ".length + 300 + 1);
+    const rest = room - used - "*k9:* \n".length;
+    const last = (length: number) => ({ input: { ...full, k9: "v".repeat(length) } });
+    expect(rest).toBeGreaterThan(0);
+    expect(rest).toBeLessThan(300);
+    expect(linesOf(last(rest), hint).slice(-2)).toStrictEqual([`*k9:* ${"v".repeat(rest)}`, hint]);
+    expect(linesOf(last(rest + 1), hint).slice(-2)).toStrictEqual([
+      "_and 1 more field not shown_",
+      hint,
+    ]);
+  });
+
+  it("names nobody when the pause is for nobody", () => {
+    expect(linesOf({ input: { a: 1 } })).toStrictEqual(["*a:* 1"]);
+  });
+
   it("stays inside the limit with every part at its longest, markup characters included", () => {
     const long = "&".repeat(5000);
     const input = Object.fromEntries(
@@ -165,6 +187,14 @@ describe("the card of an ask for a missing input (HoldMissingInputTask)", () => 
     [
       "a field that says not what it means",
       { ...holdAsk(["a"]), expected: [{ ...expectedOf("a", []), description: 1 }] },
+    ],
+    ...["field", "slot", "dtoName"].map((key): [string, object] => [
+      `a field whose ${key} is no text`,
+      { ...holdAsk(["a"]), expected: [{ ...expectedOf("a", []), [key]: 1 }] },
+    ]),
+    [
+      "one entry of another shape beside a right one",
+      { ...holdAsk(["a"]), expected: [expectedOf("a", []), { field: "b" }] },
     ],
     ["no word on the reply", { ...holdAsk(["a"]), expectedReply: undefined }],
     ["no workflow", { ...holdAsk(["a"]), workflow: undefined }],
