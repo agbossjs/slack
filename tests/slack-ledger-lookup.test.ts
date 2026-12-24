@@ -59,6 +59,7 @@ describe("isSettled", () => {
     [DispatchOutcome.Duplicate, true],
     [DispatchOutcome.Forbidden, true],
     [DispatchOutcome.NotTaken, true],
+    [DispatchOutcome.Closed, true],
     [DispatchOutcome.Ignored, false],
     [DispatchOutcome.Unknown, false],
     [DispatchOutcome.Failed, false],
@@ -81,59 +82,54 @@ function finding(items: Partial<ChannelPause>[]): { app: FakeApp; queries: Chann
 }
 
 const REF = "C100:111.222";
+const channelName = "refund-slack";
 
 describe("findByPauseId", () => {
   it("asks for the pause by its id, whoever's it is, and takes its tenant from what it finds", async () => {
     const { app, queries } = finding([{ pauseId: PAUSE, tenantId: "t-found" }]);
-    const found = await findByPauseId(app, { api }, PAUSE);
+    const found = await findByPauseId(app, { api, channelName }, PAUSE);
     expect(found).toMatchObject({ pauseId: PAUSE, tenantId: "t-found" });
-    expect(queries).toStrictEqual([{ pauseId: PAUSE }]);
+    expect(queries).toStrictEqual([{ pauseId: PAUSE, channel: channelName }]);
   });
 
   it("scopes to the tenant the application names, and never trusts another pause in the answer", async () => {
     const { app, queries } = finding([{ pauseId: OTHER_PAUSE }]);
-    expect(await findByPauseId(app, { api, resolveTenantId: () => TENANT }, PAUSE)).toBeUndefined();
-    expect(queries).toStrictEqual([{ pauseId: PAUSE, tenantId: TENANT }]);
+    expect(
+      await findByPauseId(app, { api, channelName, resolveTenantId: () => TENANT }, PAUSE),
+    ).toBeUndefined();
+    expect(queries).toStrictEqual([{ pauseId: PAUSE, channel: channelName, tenantId: TENANT }]);
   });
 
   it("finds a closed pause too", async () => {
     const { app } = finding([{ pauseId: PAUSE, status: PauseStatus.Resolved }]);
-    expect((await findByPauseId(app, { api }, PAUSE))?.status).toBe(PauseStatus.Resolved);
+    expect((await findByPauseId(app, { api, channelName }, PAUSE))?.status).toBe(
+      PauseStatus.Resolved,
+    );
   });
 });
 
 describe("findByExternalRef", () => {
   it("finds the one open pause of the message, across tenants, by a query for that ref", async () => {
     const { app, queries } = finding([{ pauseId: PAUSE, externalRef: REF }]);
-    expect(await findByExternalRef(app, { api }, REF)).toMatchObject({
+    expect(await findByExternalRef(app, { api, channelName }, REF)).toMatchObject({
       pauseId: PAUSE,
       tenantId: TENANT,
     });
-    expect(queries).toStrictEqual([{ externalRef: REF }]);
-  });
-
-  it("asks for its own channel's pauses only, by either way", async () => {
-    const { app, queries } = finding([]);
-    await findByExternalRef(app, { api, channelName: "refund-slack" }, REF);
-    await findByPauseId(app, { api, channelName: "refund-slack" }, PAUSE);
-    expect(queries).toStrictEqual([
-      { externalRef: REF, channel: "refund-slack" },
-      { pauseId: PAUSE, channel: "refund-slack" },
-    ]);
+    expect(queries).toStrictEqual([{ externalRef: REF, channel: channelName }]);
   });
 
   it("finds nothing for a closed pause, or another message's pause", async () => {
     expect(
       await findByExternalRef(
         finding([{ externalRef: REF, status: PauseStatus.Resolved }]).app,
-        { api },
+        { api, channelName },
         REF,
       ),
     ).toBeUndefined();
     expect(
-      await findByExternalRef(finding([{ externalRef: "C1:9.9" }]).app, { api }, REF),
+      await findByExternalRef(finding([{ externalRef: "C1:9.9" }]).app, { api, channelName }, REF),
     ).toBeUndefined();
-    expect(await findByExternalRef(finding([]).app, { api }, REF)).toBeUndefined();
+    expect(await findByExternalRef(finding([]).app, { api, channelName }, REF)).toBeUndefined();
   });
 
   it("finds nothing when more than one open pause claims the message", async () => {
@@ -141,7 +137,7 @@ describe("findByExternalRef", () => {
       { pauseId: PAUSE, externalRef: REF },
       { pauseId: OTHER_PAUSE, externalRef: REF },
     ]);
-    expect(await findByExternalRef(two.app, { api }, REF)).toBeUndefined();
+    expect(await findByExternalRef(two.app, { api, channelName }, REF)).toBeUndefined();
   });
 
   it("an open pause is found even after a closed one that shares the message", async () => {
@@ -149,6 +145,6 @@ describe("findByExternalRef", () => {
       { pauseId: OTHER_PAUSE, externalRef: REF, status: PauseStatus.Cancelled },
       { pauseId: PAUSE, externalRef: REF },
     ]);
-    expect((await findByExternalRef(mixed.app, { api }, REF))?.pauseId).toBe(PAUSE);
+    expect((await findByExternalRef(mixed.app, { api, channelName }, REF))?.pauseId).toBe(PAUSE);
   });
 });

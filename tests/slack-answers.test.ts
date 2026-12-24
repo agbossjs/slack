@@ -61,14 +61,15 @@ beforeEach(() => {
   build();
 });
 
+const own = () => ({ api: slack.api(clock), channelName: CHANNEL_NAME });
+
 describe("a listener starts only on an application whose recorded answers somebody continues", () => {
   it.each([
     [
       "the webhook",
-      (one: SlackPauseApp) =>
-        slackWebhookListener(one, { api: slack.api(clock), signingSecret: "s" }),
+      (one: SlackPauseApp) => slackWebhookListener(one, { ...own(), signingSecret: "s" }),
     ],
-    ["Socket Mode", (one: SlackPauseApp) => startSlackSocketMode(one, { api: slack.api(clock) })],
+    ["Socket Mode", (one: SlackPauseApp) => startSlackSocketMode(one, own())],
   ])(
     "%s refuses any other, and a wrapper of an application, before it calls Slack",
     (_name, start) => {

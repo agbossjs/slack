@@ -64,7 +64,11 @@ describe("the listener as @agboss/core/http mounts it", () => {
 
   it("tells the adapter how much of a body to read: what the options say, else a megabyte", () => {
     expect(mounted.maxBodyBytes).toBe(megabytes(1));
-    const options = { api: new FakeSlack().api(clock), signingSecret: SIGNING_SECRET };
+    const options = {
+      api: new FakeSlack().api(clock),
+      signingSecret: SIGNING_SECRET,
+      channelName: CHANNEL_NAME,
+    };
     expect(slackWebhookListener(app, { ...options, maxBodyBytes: 100 }).maxBodyBytes).toBe(
       bytes(100),
     );

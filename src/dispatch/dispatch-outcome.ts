@@ -4,6 +4,8 @@ export enum DispatchOutcome {
   Resumed = "resumed",
   /** The pause was already answered (a retry, a second click, another listener won). */
   Duplicate = "duplicate",
+  /** The pause was closed by something else than an answer: it expired, was cancelled, withdrawn or reassigned. */
+  Closed = "closed",
   /** Nothing to do: not a payload for a pause, an unknown button. */
   Ignored = "ignored",
   /** An answer the pause does not take: a reply nobody can read, a decision that is not valid. The pause stays open. */
@@ -20,5 +22,6 @@ export enum DispatchOutcome {
 export const isSettled = (outcome: DispatchOutcome): boolean =>
   outcome === DispatchOutcome.Resumed ||
   outcome === DispatchOutcome.Duplicate ||
+  outcome === DispatchOutcome.Closed ||
   outcome === DispatchOutcome.NotTaken ||
   outcome === DispatchOutcome.Forbidden;

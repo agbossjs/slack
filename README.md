@@ -113,7 +113,7 @@ export function mountSlackRoute(
   const webhook = slackWebhookListener(app, {
     api, // tells a person, in a message only they see, why their answer was not taken
     signingSecret: () => process.env.SLACK_SIGNING_SECRET ?? "",
-    channelName: "refund-slack", // the @Channel name: only pauses asked through it are answered
+    channelName: "refund-slack", // the @Channel name, required: only pauses asked through it are answered
   });
   return {
     route: (request) => webhook.handle(request),
@@ -177,15 +177,15 @@ The listeners take `clock` and `logger` from the application (`app.resolve(Clock
 
 ## Which metrics and traces does @agboss/slack report?
 
-Both listeners tell the application's meter of each delivery once, through the core's `reportChannelInbound`: the channel (`channelName`, or `slack`; the core counts a name the application did not declare as `unknown`), the transport (`webhook` or `socket`), the outcome and the seconds from its arrival until its answer settled. No payload, id or person is reported, and an application without a `meterProvider` records nothing.
+Both listeners tell the application's meter of each delivery once, through the core's `reportChannelInbound`: the channel (`channelName`; the core counts a name the application did not declare as `unknown`), the transport (`webhook` or `socket`), the outcome and the seconds from its arrival until its answer settled. No payload, id or person is reported, and an application without a `meterProvider` records nothing.
 
-| Outcome        | Deliveries                                                                                                                                                  |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `accepted`     | The answer was recorded, whatever the run does later                                                                                                        |
-| `duplicate`    | A retry of a payload this process has handled or is handling, or a pause already answered                                                                   |
-| `ignored`      | Nothing to answer: the URL challenge, another event, an unknown pause or button, an answer the pause does not take, an unreadable body, a body over the cap |
-| `unauthorized` | A signature, workspace, message or person that is refused                                                                                                   |
-| `failed`       | A failure of the application or of reading the signing secret                                                                                               |
+| Outcome        | Deliveries                                                                                                                                                                                              |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted`     | The answer was recorded, whatever the run does later                                                                                                                                                    |
+| `duplicate`    | A retry of a payload this process has handled or is handling, or a pause already answered                                                                                                               |
+| `ignored`      | Nothing to answer: the URL challenge, another event, an unknown pause or button, a pause closed otherwise than by an answer, an answer the pause does not take, an unreadable body, a body over the cap |
+| `unauthorized` | A signature, workspace, message or person that is refused                                                                                                                                               |
+| `failed`       | A failure of the application or of reading the signing secret                                                                                                                                           |
 
 A `traceparent` (and `tracestate`) header on a webhook request is handed to `app.enqueueResume` as `traceContext`, so the resume joins that trace. Slack sends none itself; a proxy or collector in front of the route may. Socket Mode envelopes carry no HTTP headers, so they have none.
 

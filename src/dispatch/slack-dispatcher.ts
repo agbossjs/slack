@@ -15,8 +15,6 @@ import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
 
 const DEFAULT_MEMORY = 2048;
-/** The channel the inbound metric names when the listener was not told its `channelName`. */
-const DEFAULT_CHANNEL = "slack";
 
 const IGNORED: Verdict = { outcome: DispatchOutcome.Ignored };
 /** A payload of another listener's card, or a forged one: only a click is told, a thread may be another's. */
@@ -105,8 +103,7 @@ export class SlackDispatcher {
 
   /** Tells the inbound metric of a delivery that ended as `outcome`, here or before it was dispatched; gives it back. */
   report(outcome: DispatchOutcome, origin: InboundOrigin): DispatchOutcome {
-    const channel = this.#options.channelName ?? DEFAULT_CHANNEL;
-    reportInbound(this.#app, this.#services.clock, channel, origin, outcome);
+    reportInbound(this.#app, this.#services.clock, this.#options.channelName, origin, outcome);
     return outcome;
   }
 
@@ -153,9 +150,9 @@ export class SlackDispatcher {
 
   /** The click came from the very message the pause was sent as, through this Slack channel. */
   #isBound(found: ChannelPause, inbound: Verified): boolean {
-    const channelName = this.#options.channelName;
-    if (channelName !== undefined && found.channel !== channelName) return false;
-    return found.externalRef === refText(cardOf(inbound));
+    return (
+      found.channel === this.#options.channelName && found.externalRef === refText(cardOf(inbound))
+    );
   }
 
   #requestOf(inbound: Verified, pauseId: string): ResumeRequest | undefined {

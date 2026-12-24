@@ -442,11 +442,6 @@ describe("what the core may refuse after the listing", () => {
     expect((await listener.handle(click())).status).toBe(500);
     expect(logged).toStrictEqual(['slack.dispatch-failed {"error":"TypeError"}']);
   });
-
-  it("without a channelName any channel's pause with the right message may be answered", async () => {
-    build({ channelName: undefined });
-    expect((await listener.handle(click())).status).toBe(200);
-  });
 });
 
 describe("what the listener logs and leaves behind", () => {
@@ -484,6 +479,7 @@ describe("what the listener logs and leaves behind", () => {
     const quiet = slackWebhookListener(broken, {
       api: slack.api(clock),
       signingSecret: SIGNING_SECRET,
+      channelName: CHANNEL_NAME,
     });
     expect((await quiet.handle({ ...click(), body: "tampered" })).status).toBe(401);
   });

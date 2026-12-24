@@ -23,7 +23,7 @@ export const REFUSED: Verdict = {
 };
 
 const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
-  [ChannelRefusalReason.Closed]: DispatchOutcome.Duplicate,
+  [ChannelRefusalReason.Closed]: DispatchOutcome.Closed,
   [ChannelRefusalReason.UnknownPause]: DispatchOutcome.Unknown,
   [ChannelRefusalReason.WrongPerson]: DispatchOutcome.Forbidden,
   [ChannelRefusalReason.InvalidValue]: DispatchOutcome.NotTaken,
@@ -44,14 +44,19 @@ const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
     "Your answer was not recorded: this run has reached one of its limits.",
 };
 
-function textOf({ reason, closedAs, expected }: ChannelRefusal): string {
-  // the vendor's or the person's repeat of an answer that was recorded: it is done, it did not fail
-  if (closedAs === PauseClosedReason.Answered) return "This request is already answered.";
+/** A repeat, the vendor's or a person's, of an answer that was recorded: it is done, it did not fail. */
+const ANSWERED: Verdict = {
+  outcome: DispatchOutcome.Duplicate,
+  text: "This request is already answered.",
+};
+
+function textOf({ reason, expected }: ChannelRefusal): string {
   return expected === undefined ? TEXT[reason] : `${TEXT[reason]} Please write ${expected}.`;
 }
 
 /** The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may (a store that is down). */
 export function refusalOf(error: unknown): Verdict | undefined {
   const refusal = channelRefusalOf(error);
+  if (refusal?.closedAs === PauseClosedReason.Answered) return ANSWERED;
   return refusal && { outcome: OUTCOME[refusal.reason], text: textOf(refusal) };
 }

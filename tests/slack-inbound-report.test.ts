@@ -1,4 +1,4 @@
-import { PauseError } from "@agboss/core";
+import { PauseClosedReason, PauseError } from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { seconds } from "@agboss/core/units";
@@ -9,7 +9,7 @@ import {
   type SlackWebhookListener,
   type SlackWebhookRequest,
 } from "../src/index.js";
-import { CHANNEL_NAME, FakeApp, TENANT } from "./support/fake-app.js";
+import { CHANNEL_NAME, FakeApp, PAUSE, TENANT } from "./support/fake-app.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import {
@@ -84,10 +84,14 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
     });
   });
 
-  it("names the channel `slack` when the listener was given no channelName", async () => {
-    build({ channelName: undefined });
-    await listener.handle(click());
-    expect(reports[0]?.report).toMatchObject({ channel: "slack", outcome: "accepted" });
+  it("a closed pause is a duplicate only when it was closed by an answer; closed otherwise it is ignored", async () => {
+    const pause = { pauseId: PAUSE, tenantId: TENANT };
+    for (const reason of Object.values(PauseClosedReason)) {
+      app.failures = [new PauseError.Closed({ ...pause, reason })];
+      await listener.handle(click({ triggerId: reason }));
+    }
+    expect(Object.values(PauseClosedReason)[0]).toBe(PauseClosedReason.Answered);
+    expect(outcomes()).toStrictEqual(["duplicate", ...Array<string>(5).fill("ignored")]);
   });
 
   it("duplicate for a retry of a payload handled before, whatever its first outcome was", async () => {

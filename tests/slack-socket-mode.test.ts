@@ -22,8 +22,8 @@ let handles: SlackSocketModeHandle[];
 const start = (): SlackSocketModeHandle => {
   const handle = startSlackSocketMode(app, {
     api: slack.api(clock),
-    sockets: sockets.factory,
     channelName: CHANNEL_NAME,
+    sockets: sockets.factory,
     logger: { warn: (code) => warned.push(code), debug: () => undefined },
   });
   handles.push(handle);
@@ -381,6 +381,7 @@ describe("Socket Mode backoff and hello", () => {
     ]);
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
       logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
@@ -574,8 +575,8 @@ describe("Socket Mode takes the application's clock and logger unless it is give
     ]);
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
-      sockets: sockets.factory,
       channelName: CHANNEL_NAME,
+      sockets: sockets.factory,
     });
     await settle();
     expect(app.logged).toStrictEqual([
@@ -601,6 +602,7 @@ describe("Socket Mode takes the application's clock and logger unless it is give
     ]);
     const handle = startSlackSocketMode(pinnedApp, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
     });
@@ -617,6 +619,7 @@ describe("Socket Mode leaves nothing behind", () => {
     const spy = watched();
     const handle = startSlackSocketMode(app, {
       api: slack.api(spy),
+      channelName: CHANNEL_NAME,
       clock: spy,
       sockets: sockets.factory,
     });
@@ -634,6 +637,7 @@ describe("Socket Mode leaves nothing behind", () => {
     const reasons: unknown[] = [];
     const handle = startSlackSocketMode(app, {
       api: slack.api(spy),
+      channelName: CHANNEL_NAME,
       clock: spy,
       sockets: sockets.factory,
       logger: { warn: (_code, fact) => reasons.push(fact), debug: () => undefined },
@@ -658,6 +662,7 @@ describe("Socket Mode leaves nothing behind", () => {
     const facts: unknown[] = [];
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
       logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },

@@ -20,6 +20,7 @@ export interface InboundOrigin {
 const INBOUND: Readonly<Record<DispatchOutcome, ChannelInboundOutcome>> = {
   [DispatchOutcome.Resumed]: "accepted",
   [DispatchOutcome.Duplicate]: "duplicate",
+  [DispatchOutcome.Closed]: "ignored",
   [DispatchOutcome.Ignored]: "ignored",
   [DispatchOutcome.NotTaken]: "ignored",
   [DispatchOutcome.Unknown]: "ignored",

@@ -9,11 +9,11 @@ export interface SlackInboundOptions {
   /** The answers a card offers, as `SlackChannelOptions.buttons`; default Approve / Reject. */
   readonly buttons?: readonly SlackButton[];
   /**
-   * The `@Channel` name of the Slack channel: a pause asked through another channel (Telegram, GitHub)
-   * cannot be answered from Slack. Strongly advised; with several Slack channels, one listener each.
-   * It is also the name the inbound metric is told of (`"slack"` when absent).
+   * The `@Channel` name of the Slack channel: only pauses asked through it are answered, so one asked through
+   * another channel (Telegram, GitHub) cannot be answered from Slack. With several Slack channels, one listener
+   * each. It is also the name the inbound metric is told of.
    */
-  readonly channelName?: string;
+  readonly channelName: string;
   /** Only these workspaces' people may answer (`team.id`); absent: any workspace of the Slack app. */
   readonly allowedTeamIds?: readonly string[];
   /**
