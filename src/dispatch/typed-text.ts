@@ -69,6 +69,16 @@ const escaped = (text: string): string =>
 
 const named = (element: JsonObject, field: string): string => textOf(element[field]) ?? "";
 
+/**
+ * Words, struck out ones marked as in a message's `text`. An element with no words is named, never dropped: the core must
+ * not take what is beside it for the whole answer.
+ */
+function wordsOf(element: JsonObject): string {
+  const text = textOf(element.text) ?? textOf(element.fallback);
+  if (text === undefined) return `<${named(element, "type")}>`;
+  return asObject(element.style)?.strike === true ? `~${escaped(text)}~` : escaped(text);
+}
+
 /** An element as Slack spells it in a message's `text`; plain words are the `default`. */
 function spelled(element: JsonObject): string {
   switch (element.type) {
@@ -81,7 +91,7 @@ function spelled(element: JsonObject): string {
     case "emoji":
       return `:${named(element, "name")}:`;
     default:
-      return escaped(textOf(element.text) ?? named(element, "fallback"));
+      return wordsOf(element);
   }
 }
 

@@ -67,7 +67,21 @@ describe("only what the person typed is an answer", () => {
       ),
     );
     expect(answerOf(payload)).toBe(
-      "a < b & c > d one https://acme.test/2?a=1&b=2 <@U1><#C1>:ok:today",
+      "a < b & c > d one https://acme.test/2?a=1&b=2 <@U1><#C1>:ok:today<unheard-of>",
+    );
+  });
+
+  it("what a composed message says beside a value is never lost, so the core sees that it is not the value alone", () => {
+    const struck = { type: "text", text: "ORD-17", style: { strike: true } };
+    const typed = (...elements: object[]) =>
+      answerOf(composed("&gt; x\n…", quote("x"), section(...elements)));
+    expect(typed(struck)).toBe("~ORD-17~");
+    expect(typed({ ...struck, style: { bold: true } })).toBe("ORD-17");
+    expect(typed(words("ORD-17 "), { type: "usergroup", usergroup_id: "S1" })).toBe(
+      "ORD-17 <usergroup>",
+    );
+    expect(typed({ type: "broadcast", range: "here" }, words(" ORD-17"))).toBe(
+      "<broadcast> ORD-17",
     );
   });
 
