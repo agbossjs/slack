@@ -159,7 +159,7 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
   it("a closed card is told of once for a person, however often they click; talk in its thread gets no word", async () => {
     const [pause] = app.pauses;
     if (pause === undefined) throw new Error("the application has a pause");
-    app.pauses = [{ ...pause, status: PauseStatus.Taken }];
+    app.pauses[0] = { ...pause, status: PauseStatus.Taken };
     for (const triggerId of ["t1", "t2", "t3"]) await listener.handle(click({ triggerId }));
     await listener.handle(click({ triggerId: "t4", userId: "U_OTHER" }));
     await listener.handle(reply());
@@ -168,6 +168,19 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
       ["U_OTHER", ANSWERED],
     ]);
     expect(app.recorded).toStrictEqual([]);
+  });
+
+  it("a reply whose tenant could not be resolved is told that it may still count, and its retry is taken", async () => {
+    let isDown = true;
+    build({ resolveTenantId: () => (isDown ? Promise.reject(new Error("down")) : TENANT) });
+    const request = reply();
+    expect(await status(request)).toBeGreaterThanOrEqual(500);
+    expect((await told()).map((one) => one.text)).toStrictEqual([
+      expect.stringContaining("it may still count"),
+    ]);
+    isDown = false;
+    expect(await status(request)).toBe(200);
+    expect(app.recorded).toHaveLength(1);
   });
 
   it("a click not bound to its card is told; a card of another channel's pause answers nothing", async () => {

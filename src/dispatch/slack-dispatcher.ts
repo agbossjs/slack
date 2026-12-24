@@ -12,7 +12,7 @@ import type { SlackInboundOptions } from "./dispatcher-options.js";
 import { failureOf, isPersonRefused } from "./failed-answer.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
 import { membershipOf } from "./membership.js";
-import { findByExternalRef, findByPauseId } from "./pause-lookup.js";
+import { findByExternalRef, findByPauseId, TenantNotResolvedError } from "./pause-lookup.js";
 import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
 import { ToldPeople } from "./told-people.js";
@@ -91,6 +91,7 @@ export class SlackDispatcher {
       isOfCard ||= found !== undefined;
       return await this.#handle(inbound, found, traceContext);
     } catch (error) {
+      isOfCard ||= error instanceof TenantNotResolvedError;
       const now = this.#services.clock.now();
       const verdict = failureOf(error, inbound, { now, isLast: isLast === true, isOfCard });
       const facts = { error: errorName(error) };
