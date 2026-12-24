@@ -43,7 +43,7 @@ export function clickPayload(options: ClickOptions = {}): Record<string, unknown
   return {
     type: "block_actions",
     trigger_id: options.triggerId ?? "trigger-1",
-    user: { id: options.userId ?? "U_APPROVER" },
+    user: { id: options.userId ?? "U_APPROVER", team_id: options.teamId ?? "T_ACME" },
     team: { id: options.teamId ?? "T_ACME" },
     channel: { id: options.channel ?? "C100" },
     message: { ts: options.ts ?? "111.222" },
@@ -80,6 +80,7 @@ export function replyEvent(
     type: "event_callback",
     event_id: "Ev1",
     team_id: "T_ACME",
+    is_ext_shared_channel: false,
     event: {
       type: "message",
       user: "U_REPLIER",

@@ -206,7 +206,7 @@ describe("a button click", () => {
     });
 
     it("refuses a click with no user, team or message instead of guessing", async () => {
-      const payload = { ...clickPayload(), team: undefined };
+      const payload = { ...clickPayload(), user: { id: "U_APPROVER" } };
       const result = await listener.handle(
         signedRequest(formOf(payload), epoch(), "application/x-www-form-urlencoded"),
       );
@@ -362,10 +362,12 @@ describe("the actor's team in shared (Slack Connect) channels", () => {
     expect((await listener.handle(withTeams("T_ACME", "T_ACME"))).status).toBe(200);
   });
 
-  it("falls back to the envelope team only when the user has none, or the envelope has none", async () => {
+  it("a user with no team is not one of the envelope's; an envelope may have none", async () => {
     build({ allowedTeamIds: ["T_ACME"] });
     expect((await listener.handle(withTeams("T_ACME", undefined))).status).toBe(200);
+    expect(app.seen).toStrictEqual([]);
     expect((await listener.handle(withTeams(undefined, "T_ACME", "t-y"))).status).toBe(200);
+    expect(app.seen).toHaveLength(1);
     build({ allowedTeamIds: ["T_ACME"] });
     expect((await listener.handle(withTeams(undefined, "T_OTHER", "t-z"))).status).toBe(200);
   });

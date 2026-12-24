@@ -12,6 +12,7 @@ import {
   REFUSED,
   refusalOf,
   UNCHECKED,
+  unusableOf,
   type Verdict,
 } from "./answer-refusal.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
@@ -128,7 +129,7 @@ export class SlackDispatcher {
       return found === undefined ? IGNORED : unboundOf(inbound);
     if (!this.#teamAllowed(inbound)) return REFUSED;
     if (found === undefined) return GONE;
-    return isBound ? undefined : unboundOf(inbound);
+    return isBound ? unusableOf(inbound) : unboundOf(inbound);
   }
 
   async #handle(
@@ -190,7 +191,8 @@ export class SlackDispatcher {
   }
 
   #requestOf(inbound: Verified, pauseId: string): ResumeRequest | undefined {
-    if (inbound.kind === "reply") return { pauseId, reply: inbound.text };
+    if (inbound.kind === "reply")
+      return "text" in inbound.said ? { pauseId, reply: inbound.said.text } : undefined;
     const buttons = this.#options.buttons ?? APPROVAL_BUTTONS;
     const button = buttons.find((one) => one.actionId === inbound.actionId);
     return button === undefined ? undefined : { pauseId, decision: button.decision };

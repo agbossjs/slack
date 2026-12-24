@@ -289,6 +289,29 @@ describe("people are told only of a card's thread", () => {
   });
 });
 
+describe("a reply that is not the answer alone", () => {
+  it.each([
+    ["with a code block below it", "amount: 5000\n```wrong, it is 50```", "send the answer alone"],
+    ["with a quote below it", "5000\n&gt; or 50?", "send the answer alone"],
+    ["in a code block", "```amount: 5```", "as plain text, in the form the card shows"],
+  ])("%s is not recorded, and the person is told how to write it", async (_name, text, how) => {
+    const request = signedRequest(JSON.stringify(replyEvent(text)), epoch());
+    expect(await status(request)).toBe(200);
+    expect(await status(request)).toBe(200);
+    expect(app.seen).toStrictEqual([]);
+    const [one, ...more] = await told();
+    expect(one?.text).toContain("Nothing was recorded, because");
+    expect(one?.text).toContain(how);
+    expect(more).toStrictEqual([]);
+  });
+
+  it("in a thread that holds no card nobody is told anything", async () => {
+    const payload = replyEvent("see\n```log```", ELSEWHERE);
+    expect(await status(signedRequest(JSON.stringify(payload), epoch()))).toBe(200);
+    expect(await told()).toStrictEqual([]);
+  });
+});
+
 describe("the choice of the request", () => {
   it("is the card of the thread alone: a reply in a closed card's thread never answers another, whatever it says", async () => {
     const other = "e".repeat(32);

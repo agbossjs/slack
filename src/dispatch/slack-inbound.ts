@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { PauseActor } from "@agboss/core";
 import type { SlackMessageRef } from "../client/slack-api.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
-import { botIdsOf, typedTextOf } from "./typed-text.js";
+import { botIdsOf, typedReplyOf, type TypedReply } from "./typed-text.js";
 
 /** Who acted, as Slack names them: always with a team. */
 export interface SlackActor extends PauseActor {
@@ -25,7 +25,8 @@ export type SlackInbound =
       readonly kind: "reply";
       readonly key: string;
       readonly thread: SlackMessageRef;
-      readonly text: string;
+      /** The words that answer, or why they do not. */
+      readonly said: TypedReply;
       readonly actor: SlackActor;
       readonly envelopeTeamId?: string;
     }
@@ -40,7 +41,7 @@ const INVALID = { kind: "invalid" } as const;
 const digestOf = (payload: JsonObject): string =>
   createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 
-/** A person with the team of their own (the user's, never the envelope's when both are given) and the envelope's. */
+/** A person with the team of their own, never one that only the envelope names, and the envelope's. */
 interface Person {
   readonly actor: SlackActor;
   readonly envelopeTeamId?: string;
@@ -51,15 +52,14 @@ function personOf(
   userTeam: string | undefined,
   envelopeTeam: string | undefined,
 ): Person | undefined {
-  const orgId = userTeam ?? envelopeTeam;
-  if (id === undefined || orgId === undefined) return undefined;
+  if (id === undefined || userTeam === undefined) return undefined;
   return {
-    actor: { id, orgId },
+    actor: { id, orgId: userTeam },
     ...(envelopeTeam === undefined ? {} : { envelopeTeamId: envelopeTeam }),
   };
 }
 
-/** Who clicked: the user's own `team_id` first, the envelope's `team` only when the user has none. */
+/** Who clicked. The envelope's `team` is where the app is installed: a user with no `team_id` is not known to be of it. */
 function clickerOf(payload: JsonObject): Person | undefined {
   const user = asObject(payload.user);
   return personOf(textOf(user?.id), textOf(user?.team_id), textOf(asObject(payload.team)?.id));
@@ -108,7 +108,7 @@ function threadedReplyOf(
 ):
   | {
       thread: SlackMessageRef;
-      text: string;
+      said: TypedReply;
       userId: string | undefined;
       userTeam: string | undefined;
     }
@@ -116,12 +116,12 @@ function threadedReplyOf(
   if (!isPersonsMessage(event)) return undefined;
   const ts = textOf(event.thread_ts);
   const channel = textOf(event.channel);
-  const text = typedTextOf(event, botIds);
+  const said = typedReplyOf(event, botIds);
   const userId = textOf(event.user);
-  if (ts === undefined || channel === undefined || text === undefined) return undefined;
+  if (ts === undefined || channel === undefined || said === undefined) return undefined;
   if (ts === textOf(event.ts)) return undefined;
   const userTeam = textOf(event.user_team) ?? textOf(event.team);
-  return { thread: { channel, ts }, text, userId, userTeam };
+  return { thread: { channel, ts }, said, userId, userTeam };
 }
 
 /** Reads an Events API callback: only a person's threaded reply is acted on. */
@@ -129,14 +129,17 @@ function replyOf(payload: JsonObject): SlackInbound {
   const event = asObject(payload.event);
   const reply = event === undefined ? undefined : threadedReplyOf(event, botIdsOf(payload));
   if (reply === undefined) return IGNORE;
-  const person = personOf(reply.userId, reply.userTeam, textOf(payload.team_id));
+  const envelopeTeam = textOf(payload.team_id);
+  // only where Slack says that nobody from outside is in the channel is a person with no team one of ours
+  const ownTeam = payload.is_ext_shared_channel === false ? envelopeTeam : undefined;
+  const person = personOf(reply.userId, reply.userTeam ?? ownTeam, envelopeTeam);
   if (person === undefined) return IGNORE;
   return {
     ...person,
     kind: "reply",
     key: `e:${textOf(payload.event_id) ?? digestOf(payload)}`,
     thread: reply.thread,
-    text: reply.text,
+    said: reply.said,
   };
 }
 

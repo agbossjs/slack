@@ -6,6 +6,7 @@ import {
 } from "@agboss/core/channel-transport";
 import { DispatchOutcome } from "./dispatch-outcome.js";
 import type { Verified } from "./person-teller.js";
+import type { UnusableReply } from "./typed-text.js";
 
 /** How a payload ended, and what the person is told of it (nothing: the card says it, or it was not for a pause). */
 export interface Verdict {
@@ -27,6 +28,24 @@ export const UNCHECKED: Verdict = {
   outcome: DispatchOutcome.Forbidden,
   text: "I could not check whether you may answer this request, so nothing was recorded. Please try again.",
 };
+
+/** A reply that cannot be taken as it is written, and how to write it. */
+const NOT_USABLE: Readonly<Record<UnusableReply, Verdict>> = {
+  "more-below": {
+    outcome: DispatchOutcome.NotTaken,
+    text: "Nothing was recorded, because your message has more than the answer. Please send the answer alone, with no quote and no code block below it.",
+  },
+  "only-code": {
+    outcome: DispatchOutcome.NotTaken,
+    text: "Nothing was recorded, because I do not read code blocks. Please send your answer as plain text, in the form the card shows, for example: amount: 12",
+  },
+};
+
+/** What a reply that cannot be taken as it is written is told; `undefined` for any other, and for a click. */
+export const unusableOf = (inbound: Verified): Verdict | undefined =>
+  inbound.kind === "reply" && "unusable" in inbound.said
+    ? NOT_USABLE[inbound.said.unusable]
+    : undefined;
 
 const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
   [ChannelRefusalReason.Closed]: DispatchOutcome.Closed,
