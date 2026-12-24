@@ -1,5 +1,8 @@
-import { channelRefusalOf, ChannelRefusalReason } from "@agboss/core/channel-transport";
-import { ms } from "@agboss/core/units";
+import {
+  channelRefusalOf,
+  ChannelRefusalReason,
+  type ChannelRefusal,
+} from "@agboss/core/channel-transport";
 import { verdictOf, type Verdict } from "./answer-refusal.js";
 import { DispatchOutcome } from "./dispatch-outcome.js";
 import type { Verified } from "./person-teller.js";
@@ -15,6 +18,9 @@ const CLICK_NOT_KNOWN =
 
 /** A refusal for good is the same at any time. */
 const ANY_TIME = new Date(0);
+
+/** The last delivery failed: nobody could confirm the answer, and nobody will try again. */
+const LET_GO: ChannelRefusal = { reason: ChannelRefusalReason.NotPossibleNow };
 
 /** The core refused the person, at any time and for good. */
 export function isPersonRefused(error: unknown): boolean {
@@ -41,10 +47,10 @@ export function failureOf(error: unknown, inbound: Verified, delivery: FailedDel
   // a refusal at any age: the pause was found, so its message is a card
   const isOfPause = channelRefusalOf(error, { answeredAt: now, now }) !== undefined;
   const isTold = delivery.isOfCard || isOfPause;
-  const age = isLast ? { retryFor: ms(0) } : {};
-  const refusal = channelRefusalOf(error, { answeredAt, now, ...age });
-  if (refusal !== undefined && refusal.mayPass !== true) {
-    const verdict = verdictOf(refusal);
+  const refusal = channelRefusalOf(error, { answeredAt, now });
+  const isOver = refusal !== undefined && refusal.mayPass !== true;
+  if (isOver || isLast) {
+    const verdict = verdictOf(isOver ? refusal : LET_GO);
     return isTold ? verdict : { outcome: verdict.outcome };
   }
   if (!isTold) return { outcome: DispatchOutcome.Failed };
