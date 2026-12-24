@@ -24,6 +24,7 @@ beforeEach(() => {
   debugged = [];
   const logger: SlackLogger = {
     warn: (code) => warned.push(code),
+    error: () => undefined,
     debug: (code) => debugged.push(code),
   };
   channel = new SlackChannel({
