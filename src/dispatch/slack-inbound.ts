@@ -116,7 +116,7 @@ const isPersonsMessage = (event: JsonObject): boolean =>
 /** A message event that is a person's typed reply inside a thread; `undefined` for anything else. */
 function threadedReplyOf(
   event: JsonObject,
-  botIds: readonly string[],
+  botIds: readonly (string | undefined)[],
 ):
   | {
       thread: SlackMessageRef;
@@ -139,7 +139,8 @@ function threadedReplyOf(
 /** Reads an Events API callback: only a person's threaded reply is acted on. */
 function replyOf(payload: JsonObject): SlackInbound {
   const event = asObject(payload.event);
-  const reply = event === undefined ? undefined : threadedReplyOf(event, botIdsOf(payload));
+  if (event === undefined) return IGNORE;
+  const reply = threadedReplyOf(event, botIdsOf(payload));
   if (reply === undefined) return IGNORE;
   const envelopeTeam = textOf(payload.team_id);
   // only where Slack says that nobody from outside is in the channel is a person with no team one of ours
@@ -152,7 +153,7 @@ function replyOf(payload: JsonObject): SlackInbound {
     key: `e:${textOf(payload.event_id) ?? digestOf(payload)}`,
     thread: reply.thread,
     said: reply.said,
-    answeredAt: timeOf(textOf(event?.ts)),
+    answeredAt: timeOf(textOf(event.ts)),
   };
 }
 

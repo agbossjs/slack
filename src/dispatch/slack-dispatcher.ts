@@ -88,7 +88,9 @@ export class SlackDispatcher {
     let isOfCard = inbound.kind === "action";
     try {
       const found = await this.#find(inbound);
-      isOfCard ||= found !== undefined;
+      if (found === undefined)
+        return inbound.kind === "reply" ? IGNORED : this.#teamAllowed(inbound) ? GONE : REFUSED;
+      isOfCard = true;
       return await this.#handle(inbound, found, traceContext);
     } catch (error) {
       isOfCard ||= error instanceof TenantNotResolvedError;
@@ -120,23 +122,21 @@ export class SlackDispatcher {
   }
 
   /** Why the payload cannot answer the pause it was `found` to be for. */
-  #refusalBefore(inbound: Verified, found: ChannelPause | undefined): Verdict | undefined {
-    const isBound = found !== undefined && this.#isBound(found, inbound);
+  #refusalBefore(inbound: Verified, found: ChannelPause): Verdict | undefined {
+    const isBound = this.#isBound(found, inbound);
     // a thread that holds no card of this listener is other people's talk: nobody there is told anything
-    if (inbound.kind === "reply" && !isBound)
-      return found === undefined ? IGNORED : unboundOf(inbound);
+    if (inbound.kind === "reply" && !isBound) return unboundOf(inbound);
     if (!this.#teamAllowed(inbound)) return REFUSED;
-    if (found === undefined) return GONE;
     return isBound ? unusableOf(inbound) : unboundOf(inbound);
   }
 
   async #handle(
     inbound: Verified,
-    found: ChannelPause | undefined,
+    found: ChannelPause,
     traceContext: W3CTraceContext | undefined,
   ): Promise<Verdict> {
     const refused = this.#refusalBefore(inbound, found);
-    if (refused !== undefined || found === undefined) return refused ?? GONE;
+    if (refused !== undefined) return refused;
     const request = requestOf(inbound, found.pauseId, this.#options.buttons);
     return request === undefined ? IGNORED : this.#record(request, inbound, found, traceContext);
   }
@@ -149,6 +149,7 @@ export class SlackDispatcher {
     traceContext: W3CTraceContext | undefined,
   ): Promise<Verdict> {
     const { api } = this.#options;
+    // Stryker disable next-line ArrayDeclaration: any non-Slack id is ignored by membershipOf and proves no group
     const groups = found.assigneeGroups ?? [];
     const { actor, isUnchecked } = await membershipOf(api, this.#services, inbound.actor, groups);
     try {
@@ -157,6 +158,7 @@ export class SlackDispatcher {
         actor,
         ...(traceContext === undefined ? {} : { traceContext }),
       });
+      // Stryker disable next-line AssignmentOperator: outage epoch key only tests equality; -= 1 separates epochs identically
       this.#recorded += 1;
       return { outcome: DispatchOutcome.Resumed };
     } catch (error) {

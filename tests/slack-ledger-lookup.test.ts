@@ -129,7 +129,13 @@ describe("findByExternalRef", () => {
     expect(
       await findByExternalRef(finding([{ externalRef: "C1:9.9" }]).app, { api, channelName }, REF),
     ).toBeUndefined();
-    expect(await findByExternalRef(finding([]).app, { api, channelName }, REF)).toBeUndefined();
+    expect(
+      await findByExternalRef(
+        finding([]).app,
+        { api, channelName, resolveTenantId: () => TENANT },
+        REF,
+      ),
+    ).toBeUndefined();
   });
 
   it("finds nothing when more than one open pause claims the message", async () => {

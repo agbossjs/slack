@@ -32,4 +32,11 @@ describe("a message's text as the person typed it", () => {
     const text = "&nbsp; &quot; <@U1> <@U1|bob> <#C1|general> <!channel> <!subteam^S1|@ops> a < b";
     expect(asTyped(text)).toBe(text);
   });
+
+  it("strips mailto and tel prefixes only at the start of an address", () => {
+    expect(asTyped("<https://example.com/?next=mailto:a@b.com>")).toBe(
+      "https://example.com/?next=mailto:a@b.com",
+    );
+    expect(asTyped("<https://example.com/tel:123>")).toBe("https://example.com/tel:123");
+  });
 });
