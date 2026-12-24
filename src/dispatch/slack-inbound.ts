@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PauseActor } from "@agboss/core";
 import type { SlackMessageRef } from "../client/slack-api.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
+import { botIdsOf, typedReplyOf, type TypedReply } from "./typed-text.js";
 
 /** Who acted, as Slack names them: always with a team. */
 export interface SlackActor extends PauseActor {
@@ -19,14 +20,18 @@ export type SlackInbound =
       /** The team the envelope names; it may differ from the user's own in a shared (Slack Connect) channel. */
       readonly envelopeTeamId?: string;
       readonly message: SlackMessageRef;
+      /** When Slack says the person clicked; no time at all when it does not, and then it is not retried. */
+      readonly answeredAt: Date;
     }
   | {
       readonly kind: "reply";
       readonly key: string;
       readonly thread: SlackMessageRef;
-      readonly text: string;
+      /** The words that answer, or why they do not. */
+      readonly said: TypedReply;
       readonly actor: SlackActor;
       readonly envelopeTeamId?: string;
+      readonly answeredAt: Date;
     }
   /** A block action whose identity or message is missing: refused, never guessed. */
   | { readonly kind: "invalid" }
@@ -39,7 +44,7 @@ const INVALID = { kind: "invalid" } as const;
 const digestOf = (payload: JsonObject): string =>
   createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 
-/** A person with the team of their own (the user's, never the envelope's when both are given) and the envelope's. */
+/** A person with the team of their own, never one that only the envelope names, and the envelope's. */
 interface Person {
   readonly actor: SlackActor;
   readonly envelopeTeamId?: string;
@@ -50,15 +55,14 @@ function personOf(
   userTeam: string | undefined,
   envelopeTeam: string | undefined,
 ): Person | undefined {
-  const orgId = userTeam ?? envelopeTeam;
-  if (id === undefined || orgId === undefined) return undefined;
+  if (id === undefined || userTeam === undefined) return undefined;
   return {
-    actor: { id, orgId },
+    actor: { id, orgId: userTeam },
     ...(envelopeTeam === undefined ? {} : { envelopeTeamId: envelopeTeam }),
   };
 }
 
-/** Who clicked: the user's own `team_id` first, the envelope's `team` only when the user has none. */
+/** Who clicked. The envelope's `team` is where the app is installed: a user with no `team_id` is not known to be of it. */
 function clickerOf(payload: JsonObject): Person | undefined {
   const user = asObject(payload.user);
   return personOf(textOf(user?.id), textOf(user?.team_id), textOf(asObject(payload.team)?.id));
@@ -71,17 +75,26 @@ function messageOf(payload: JsonObject): SlackMessageRef | undefined {
   return channel === undefined || ts === undefined ? undefined : { channel, ts };
 }
 
-/** The button pressed: its id, the pause id it carries, and the key of this click. */
-function clickOf(
-  payload: JsonObject,
-): { actionId: string; pauseId: string; key: string } | undefined {
+/** Slack's own time of a click or a message (`<epoch seconds>.<sequence>`): the same at every delivery. */
+const timeOf = (ts: string | undefined): Date => new Date(Number(ts) * 1000);
+
+interface Click {
+  readonly actionId: string;
+  readonly pauseId: string;
+  readonly key: string;
+  readonly answeredAt: Date;
+}
+
+/** The button pressed: its id, the pause id it carries, the key of this click and its time. */
+function clickOf(payload: JsonObject): Click | undefined {
   const first = asObject(Array.isArray(payload.actions) ? payload.actions[0] : undefined);
   if (first === undefined) return undefined;
   const actionId = textOf(first.action_id);
   const pauseId = textOf(first.value);
   if (actionId === undefined || pauseId === undefined) return undefined;
-  const stamp = textOf(first.action_ts) ?? digestOf(payload);
-  return { actionId, pauseId, key: `a:${textOf(payload.trigger_id) ?? ""}:${stamp}` };
+  const ts = textOf(first.action_ts);
+  const key = `a:${textOf(payload.trigger_id) ?? ""}:${ts ?? digestOf(payload)}`;
+  return { actionId, pauseId, key, answeredAt: timeOf(ts) };
 }
 
 /** Reads a block-action payload (`type: "block_actions"`). */
@@ -100,11 +113,14 @@ const isPersonsMessage = (event: JsonObject): boolean =>
   (event.subtype === undefined || event.subtype === "thread_broadcast") &&
   event.bot_id === undefined;
 
-/** A message event that is a person's reply inside a thread; `undefined` for anything else. */
-function threadedReplyOf(event: JsonObject):
+/** A message event that is a person's typed reply inside a thread; `undefined` for anything else. */
+function threadedReplyOf(
+  event: JsonObject,
+  botIds: readonly string[],
+):
   | {
       thread: SlackMessageRef;
-      text: string;
+      said: TypedReply;
       userId: string | undefined;
       userTeam: string | undefined;
     }
@@ -112,27 +128,31 @@ function threadedReplyOf(event: JsonObject):
   if (!isPersonsMessage(event)) return undefined;
   const ts = textOf(event.thread_ts);
   const channel = textOf(event.channel);
-  const text = textOf(event.text);
+  const said = typedReplyOf(event, botIds);
   const userId = textOf(event.user);
-  if (ts === undefined || channel === undefined || text === undefined) return undefined;
+  if (ts === undefined || channel === undefined || said === undefined) return undefined;
   if (ts === textOf(event.ts)) return undefined;
   const userTeam = textOf(event.user_team) ?? textOf(event.team);
-  return { thread: { channel, ts }, text, userId, userTeam };
+  return { thread: { channel, ts }, said, userId, userTeam };
 }
 
 /** Reads an Events API callback: only a person's threaded reply is acted on. */
 function replyOf(payload: JsonObject): SlackInbound {
   const event = asObject(payload.event);
-  const reply = event === undefined ? undefined : threadedReplyOf(event);
+  const reply = event === undefined ? undefined : threadedReplyOf(event, botIdsOf(payload));
   if (reply === undefined) return IGNORE;
-  const person = personOf(reply.userId, reply.userTeam, textOf(payload.team_id));
+  const envelopeTeam = textOf(payload.team_id);
+  // only where Slack says that nobody from outside is in the channel is a person with no team one of ours
+  const ownTeam = payload.is_ext_shared_channel === false ? envelopeTeam : undefined;
+  const person = personOf(reply.userId, reply.userTeam ?? ownTeam, envelopeTeam);
   if (person === undefined) return IGNORE;
   return {
     ...person,
     kind: "reply",
     key: `e:${textOf(payload.event_id) ?? digestOf(payload)}`,
     thread: reply.thread,
-    text: reply.text,
+    said: reply.said,
+    answeredAt: timeOf(textOf(event?.ts)),
   };
 }
 

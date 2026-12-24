@@ -1,60 +1,59 @@
-import {
-  AllowInProcessState,
-  PauseError,
-  PauseStatus,
-  type ResumeRequest,
-  type W3CTraceContext,
-} from "@agboss/core";
-import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
+import { AllowInProcessState, type ResumeRequest, type W3CTraceContext } from "@agboss/core";
+import { assertTakesChannelAnswers, type ChannelPause } from "@agboss/core/channel-transport";
 import { refText } from "../channel/message-ref.js";
 import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import type { SlackServices } from "../support/services.js";
+import { GONE, REFUSED, UNCHECKED, unusableOf, type Verdict } from "./answer-refusal.js";
+import { requestOf } from "./answer-request.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
+import { failureOf, isPersonRefused } from "./failed-answer.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
-import { findByExternalRef, findByPauseId, type FoundPause } from "./pause-lookup.js";
+import { membershipOf } from "./membership.js";
+import { findByExternalRef, findByPauseId, TenantNotResolvedError } from "./pause-lookup.js";
+import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
-
-type Verified = Exclude<SlackInbound, { kind: "ignore" | "invalid" }>;
+import { ToldPeople } from "./told-people.js";
 
 const DEFAULT_MEMORY = 2048;
-/** The channel the inbound metric names when the listener was not told its `channelName`. */
-const DEFAULT_CHANNEL = "slack";
 
-/** What the core's refusal of a resume means for the payload that caused it; `undefined`: not a refusal. */
-function outcomeOfRefusal(error: unknown): DispatchOutcome | undefined {
-  if (error instanceof PauseError.Closed || error instanceof PauseError.NotPaused)
-    return DispatchOutcome.Duplicate;
-  if (error instanceof PauseError.PermissionDenied || error instanceof PauseError.WrongRespondent)
-    return DispatchOutcome.Forbidden;
-  if (error instanceof PauseError.UnknownPause) return DispatchOutcome.Unknown;
-  if (error instanceof PauseError.UninterpretableReply) return DispatchOutcome.Ignored;
-  return undefined;
-}
+const IGNORED: Verdict = { outcome: DispatchOutcome.Ignored };
+/** A payload of another listener's card, or a forged one: only a click is told, a thread may be another's. */
+const unboundOf = (inbound: Verified): Verdict => ({
+  outcome: DispatchOutcome.Forbidden,
+  ...(inbound.kind === "action" ? { text: "This button is not valid." } : {}),
+});
 
 /**
- * Turns verified Slack payloads into `app.resume`, the one place both the webhook listener and Socket
+ * Turns verified Slack payloads into `app.enqueueResume`, the one place both the webhook listener and Socket
  * Mode answer pauses through. A click is bound to the pause it answers: its button is one the card
- * offered, the pause is open, asked through this Slack channel, and its `externalRef` is exactly the
+ * offered, the pause was asked through this Slack channel, and its `externalRef` is exactly the
  * message the click came from. A payload seen before (Slack's retry, a redelivered envelope) is
  * answered from memory; two listeners racing for one pause are settled by the core (`Closed`). Every
- * delivery is told to the inbound metric once, when it has settled (#1612).
+ * delivery is told to the inbound metric once, when it has settled (#1612); a person whose answer is not taken is told why.
  */
 @AllowInProcessState({ reason: "Bounded per-pod retry-deduplication cache of handled payloads" })
 export class SlackDispatcher {
   readonly #app: SlackPauseApp;
   readonly #options: SlackInboundOptions;
   readonly #services: SlackServices;
-  readonly #seen: OnceLedger<DispatchOutcome>;
+  readonly #seen: OnceLedger<Verdict>;
+  readonly #people: ToldPeople;
+  /** How many answers were recorded: an outage ends with the next one. */
+  #recorded = 0;
   readonly #inFlight = new Set<Promise<unknown>>();
 
   constructor(app: SlackPauseApp, options: SlackInboundOptions, services: SlackServices) {
+    assertTakesChannelAnswers(app, { isTenantNamed: options.allTenants === true });
     this.#app = app;
     this.#options = options;
     this.#services = services;
     this.#seen = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
+    this.#people = new ToldPeople(options.memory ?? DEFAULT_MEMORY, (inbound, text) =>
+      tellPerson(options.api, services.logger, inbound, text),
+    );
   }
 
   /** Handles one payload and reports it; never rejects. */
@@ -63,64 +62,106 @@ export class SlackDispatcher {
       return Promise.resolve(this.report(DispatchOutcome.Forbidden, origin));
     if (inbound.kind === "ignore")
       return Promise.resolve(this.report(DispatchOutcome.Ignored, origin));
+    const work = this.#once(inbound, origin).then((outcome) => this.report(outcome, origin));
+    this.#track(work);
+    return work;
+  }
+
+  /** The outcome of this delivery; a repeat of one handled before, or being handled, is a duplicate unless that failed. */
+  async #once(inbound: Verified, origin: InboundOrigin): Promise<DispatchOutcome> {
     // the ledger calls the work at once or not at all: not called, this delivery repeats an earlier one
-    let isRepeat = true;
-    const handle = (): Promise<DispatchOutcome> => {
-      isRepeat = false;
-      return this.#handle(inbound, origin.traceContext);
+    const delivery = { isRepeat: true };
+    const answer = (): Promise<Verdict> => {
+      delivery.isRepeat = false;
+      return this.#answer(inbound, origin);
     };
-    const work = this.#seen
-      .run(inbound.key, handle, isSettled)
-      .catch((error: unknown) => {
-        this.#services.logger.warn("slack.dispatch-failed", {
-          error: errorName(error),
-        });
-        return DispatchOutcome.Failed;
-      })
-      .then((outcome) => {
-        this.report(isRepeat ? DispatchOutcome.Duplicate : outcome, origin);
-        return outcome;
-      });
+    const verdict = await this.#seen.run(inbound.key, answer, (one) => isSettled(one.outcome));
+    const { outcome } = verdict;
+    if (delivery.isRepeat)
+      return outcome === DispatchOutcome.Failed ? outcome : DispatchOutcome.Duplicate;
+    this.#track(this.#people.tell(inbound, verdict, this.#recorded));
+    return outcome;
+  }
+
+  /** Looks the pause up and records the answer; a failure of either ends in a verdict too. */
+  async #answer(inbound: Verified, { traceContext, isLast }: InboundOrigin): Promise<Verdict> {
+    let isOfCard = inbound.kind === "action";
+    try {
+      const found = await this.#find(inbound);
+      isOfCard ||= found !== undefined;
+      return await this.#handle(inbound, found, traceContext);
+    } catch (error) {
+      isOfCard ||= error instanceof TenantNotResolvedError;
+      const now = this.#services.clock.now();
+      const verdict = failureOf(error, inbound, { now, isLast: isLast === true, isOfCard });
+      const facts = { error: errorName(error) };
+      if (verdict.outcome === DispatchOutcome.Failed)
+        this.#services.logger.warn("slack.dispatch-failed", facts);
+      if (verdict.outcome === DispatchOutcome.Unconfirmed)
+        this.#services.logger.error("slack.answer-unconfirmed", facts);
+      return verdict;
+    }
+  }
+
+  #track(work: Promise<unknown>): void {
     this.#inFlight.add(work);
     void work.finally(() => this.#inFlight.delete(work));
-    return work;
   }
 
   /** Tells the inbound metric of a delivery that ended as `outcome`, here or before it was dispatched; gives it back. */
   report(outcome: DispatchOutcome, origin: InboundOrigin): DispatchOutcome {
-    const channel = this.#options.channelName ?? DEFAULT_CHANNEL;
-    reportInbound(this.#app, this.#services.clock, channel, origin, outcome);
+    reportInbound(this.#app, this.#services.clock, this.#options.channelName, origin, outcome);
     return outcome;
   }
 
-  /** Resolves when every payload dispatched so far has settled: wait for it before `app.close()`. */
+  /** Resolves when every payload dispatched so far has settled and its person was told: wait for it before `app.close()`. */
   async settled(): Promise<void> {
     while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight]);
   }
 
+  /** Why the payload cannot answer the pause it was `found` to be for. */
+  #refusalBefore(inbound: Verified, found: ChannelPause | undefined): Verdict | undefined {
+    const isBound = found !== undefined && this.#isBound(found, inbound);
+    // a thread that holds no card of this listener is other people's talk: nobody there is told anything
+    if (inbound.kind === "reply" && !isBound)
+      return found === undefined ? IGNORED : unboundOf(inbound);
+    if (!this.#teamAllowed(inbound)) return REFUSED;
+    if (found === undefined) return GONE;
+    return isBound ? unusableOf(inbound) : unboundOf(inbound);
+  }
+
   async #handle(
     inbound: Verified,
+    found: ChannelPause | undefined,
     traceContext: W3CTraceContext | undefined,
-  ): Promise<DispatchOutcome> {
-    if (!this.#teamAllowed(inbound)) return DispatchOutcome.Forbidden;
-    const found = await this.#find(inbound);
-    if (found === undefined)
-      return inbound.kind === "action" ? DispatchOutcome.Unknown : DispatchOutcome.Ignored;
-    if (!this.#isBound(found, inbound)) return DispatchOutcome.Forbidden;
-    if (found.pause.status !== PauseStatus.Pending) return DispatchOutcome.Duplicate;
-    const request = this.#requestOf(inbound, found.pauseId);
-    if (request === undefined) return DispatchOutcome.Ignored;
+  ): Promise<Verdict> {
+    const refused = this.#refusalBefore(inbound, found);
+    if (refused !== undefined || found === undefined) return refused ?? GONE;
+    const request = requestOf(inbound, found.pauseId, this.#options.buttons);
+    return request === undefined ? IGNORED : this.#record(request, inbound, found, traceContext);
+  }
+
+  /** Records the answer as the person Slack verified, a member of the groups it lists them in. */
+  async #record(
+    request: ResumeRequest,
+    inbound: Verified,
+    found: ChannelPause,
+    traceContext: W3CTraceContext | undefined,
+  ): Promise<Verdict> {
+    const { api } = this.#options;
+    const groups = found.assigneeGroups ?? [];
+    const { actor, isUnchecked } = await membershipOf(api, this.#services, inbound.actor, groups);
     try {
-      await this.#app.resume(request, {
+      await this.#app.enqueueResume(request, {
         tenantId: found.tenantId,
-        actor: inbound.actor,
+        actor,
         ...(traceContext === undefined ? {} : { traceContext }),
       });
-      return DispatchOutcome.Resumed;
+      this.#recorded += 1;
+      return { outcome: DispatchOutcome.Resumed };
     } catch (error) {
-      const refused = outcomeOfRefusal(error);
-      if (refused === undefined) throw error;
-      return refused;
+      if (isUnchecked && isPersonRefused(error)) return UNCHECKED;
+      throw error;
     }
   }
 
@@ -133,24 +174,16 @@ export class SlackDispatcher {
     return allowed.includes(inbound.actor.orgId);
   }
 
-  #find(inbound: Verified): Promise<FoundPause | undefined> {
+  #find(inbound: Verified): Promise<ChannelPause | undefined> {
     return inbound.kind === "action"
       ? findByPauseId(this.#app, this.#options, inbound.pauseId)
-      : findByExternalRef(this.#app, refText(inbound.thread));
+      : findByExternalRef(this.#app, this.#options, refText(inbound.thread));
   }
 
   /** The click came from the very message the pause was sent as, through this Slack channel. */
-  #isBound(found: FoundPause, inbound: Verified): boolean {
-    const channelName = this.#options.channelName;
-    if (channelName !== undefined && found.pause.channel !== channelName) return false;
-    const message = inbound.kind === "action" ? inbound.message : inbound.thread;
-    return found.pause.externalRef === refText(message);
-  }
-
-  #requestOf(inbound: Verified, pauseId: string): ResumeRequest | undefined {
-    if (inbound.kind === "reply") return { pauseId, reply: inbound.text };
-    const buttons = this.#options.buttons ?? APPROVAL_BUTTONS;
-    const button = buttons.find((one) => one.actionId === inbound.actionId);
-    return button === undefined ? undefined : { pauseId, decision: button.decision };
+  #isBound(found: ChannelPause, inbound: Verified): boolean {
+    return (
+      found.channel === this.#options.channelName && found.externalRef === refText(cardOf(inbound))
+    );
   }
 }

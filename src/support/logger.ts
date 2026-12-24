@@ -4,6 +4,8 @@
  */
 export interface SlackLogger {
   warn(code: string, facts?: Readonly<Record<string, string | number>>): void;
+  /** An answer that was let go: nobody knows whether it was recorded. */
+  error(code: string, facts?: Readonly<Record<string, string | number>>): void;
   /** Off the usual path and never needed in operation: a notice with no card to edit. */
   debug(code: string, facts?: Readonly<Record<string, string | number>>): void;
 }
@@ -15,5 +17,6 @@ export const errorName = (error: unknown): string =>
 /** The default of a channel: says nothing. */
 export const SILENT_LOGGER: SlackLogger = {
   warn: () => undefined,
+  error: () => undefined,
   debug: () => undefined,
 };

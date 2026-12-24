@@ -35,7 +35,7 @@ function loggerOf(logger: Logger, clock: SlackClock): SlackLogger {
         // a log that throws must never fail an answer: the entry is lost, the request is not
       }
     };
-  return { warn: at(LogLevel.Warn), debug: at(LogLevel.Debug) };
+  return { warn: at(LogLevel.Warn), error: at(LogLevel.Error), debug: at(LogLevel.Debug) };
 }
 
 /**

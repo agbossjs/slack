@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking
+
+- **A pause can be assigned to a Slack channel, a user group or one workspace, and Slack is asked who is in it** (agbossjs/agboss#1628): `{ group: "C0123456789" }` or `{ group: "S0123456789" }`. The bot token needs new scopes for that: `channels:read` for a public channel, `groups:read` for a private one it is in, `usergroups:read` for a user group. Without the scope nobody of the group can answer: nothing is recorded, the person is told that it could not be checked, and the log has `slack.membership-unchecked` with Slack's code `missing_scope`. People whom the pause names themselves can still answer, and a pause for no group needs no new scope. Migration: add the scopes to the Slack app and install it again before the first pause for a group.
+- **`SlackLogger` has `error`** (agbossjs/agboss#1628): an answer that nobody could confirm for five minutes is logged as an error. Migration: a logger of your own, given as `logger`, needs the method `error` beside its others; the application's own `Logger` needs nothing.
+- **A listener does not start where no answer could be taken** (agbossjs/agboss#1628, agbossjs/agboss#1520): `slackWebhookListener` and `startSlackSocketMode` throw on an instance whose answers nobody continues, and in an application with a `tenantContext` unless `allTenants: true` is given, beside `resolveTenantId` too.
+
+### Changed
+
+- **A closed request is told of once** (agbossjs/agboss#1867): a person who clicks a closed card several times reads that it is closed or answered once. A message in the thread of a closed card gets no word, as before.
+
 ## [0.1.3] — 2026-12-17
 
 ### Added

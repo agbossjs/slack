@@ -22,9 +22,9 @@ let handles: SlackSocketModeHandle[];
 const start = (): SlackSocketModeHandle => {
   const handle = startSlackSocketMode(app, {
     api: slack.api(clock),
-    sockets: sockets.factory,
     channelName: CHANNEL_NAME,
-    logger: { warn: (code) => warned.push(code), debug: () => undefined },
+    sockets: sockets.factory,
+    logger: { warn: (code) => warned.push(code), error: () => undefined, debug: () => undefined },
   });
   handles.push(handle);
   return handle;
@@ -68,7 +68,7 @@ describe("Socket Mode", () => {
     await handle.stop();
   });
 
-  it("acknowledges an envelope at once, while app.resume is still settling, then resumes as the verified actor", async () => {
+  it("acknowledges an envelope once its answer is recorded, not before, as the verified actor", async () => {
     let release: () => void = () => undefined;
     app.gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -76,10 +76,11 @@ describe("Socket Mode", () => {
     const { handle, socket } = await up();
     socket.receive(interactive("env-1"));
     await settle();
-    expect(socket.sent).toStrictEqual([{ envelope_id: "env-1" }]);
+    expect(socket.sent).toStrictEqual([]);
     expect(app.seen).toHaveLength(1);
-    expect(app.recorded).toHaveLength(0);
     release();
+    await settle();
+    expect(socket.sent).toStrictEqual([{ envelope_id: "env-1" }]);
     await handle.stop();
     expect(app.seen[0]).toStrictEqual({
       request: { pauseId: PAUSE, decision: { approved: true } },
@@ -88,7 +89,7 @@ describe("Socket Mode", () => {
     expect(app.recorded).toHaveLength(1);
   });
 
-  it("routes a threaded reply of an events_api envelope to app.resume", async () => {
+  it("routes a threaded reply of an events_api envelope to the application", async () => {
     const { handle, socket } = await up();
     socket.receive({ envelope_id: "env-2", type: "events_api", payload: replyEvent("looks fine") });
     await handle.stop();
@@ -227,7 +228,7 @@ describe("Socket Mode connection", () => {
 });
 
 describe("stop()", () => {
-  it("closes every socket, waits for the answers in flight, and leaves no timer to open another", async () => {
+  it("lets the answers in flight be recorded and acknowledged, closes every socket, and leaves no timer to open another", async () => {
     let release: () => void = () => undefined;
     app.gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -240,10 +241,12 @@ describe("stop()", () => {
       stopped = true;
     });
     await settle();
-    expect(socket.closed).toBe(true);
     expect(stopped).toBe(false);
+    socket.receive(interactive("env-10", { triggerId: "t10" })); // taken by nobody: Slack sends it again
     release();
     await stopping;
+    expect(socket.closed).toBe(true);
+    expect(socket.sent).toStrictEqual([{ envelope_id: "env-9" }]);
     expect(app.recorded).toHaveLength(1);
     await clock.advance(seconds(120));
     await settle();
@@ -378,9 +381,14 @@ describe("Socket Mode backoff and hello", () => {
     ]);
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => facts.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     await clock.advance(seconds(1));
@@ -571,8 +579,8 @@ describe("Socket Mode takes the application's clock and logger unless it is give
     ]);
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
-      sockets: sockets.factory,
       channelName: CHANNEL_NAME,
+      sockets: sockets.factory,
     });
     await settle();
     expect(app.logged).toStrictEqual([
@@ -598,6 +606,7 @@ describe("Socket Mode takes the application's clock and logger unless it is give
     ]);
     const handle = startSlackSocketMode(pinnedApp, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
     });
@@ -614,6 +623,7 @@ describe("Socket Mode leaves nothing behind", () => {
     const spy = watched();
     const handle = startSlackSocketMode(app, {
       api: slack.api(spy),
+      channelName: CHANNEL_NAME,
       clock: spy,
       sockets: sockets.factory,
     });
@@ -631,9 +641,14 @@ describe("Socket Mode leaves nothing behind", () => {
     const reasons: unknown[] = [];
     const handle = startSlackSocketMode(app, {
       api: slack.api(spy),
+      channelName: CHANNEL_NAME,
       clock: spy,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => reasons.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => reasons.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     await clock.advance(seconds(10));
@@ -655,9 +670,14 @@ describe("Socket Mode leaves nothing behind", () => {
     const facts: unknown[] = [];
     const handle = startSlackSocketMode(app, {
       api: slack.api(clock),
+      channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => facts.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     let stopped = false;

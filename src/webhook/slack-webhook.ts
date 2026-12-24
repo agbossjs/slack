@@ -1,4 +1,4 @@
-import { seconds } from "@agboss/core/units";
+import { bytes, seconds, type Bytes } from "@agboss/core/units";
 import type { SlackClock } from "../support/clock.js";
 import { DispatchOutcome } from "../dispatch/dispatch-outcome.js";
 import type { SlackInboundOptions } from "../dispatch/dispatcher-options.js";
@@ -26,35 +26,39 @@ export interface SlackWebhookOptions extends SlackInboundOptions {
   readonly clock?: SlackClock;
   /** The largest body accepted, in bytes, checked before anything is read of it; default 1 MiB (413). The route should cap the read too. */
   readonly maxBodyBytes?: number;
-  /** How long a request waits for `app.resume` before it is acknowledged anyway; default 2.5 s (Slack gives 3 s). */
+  /**
+   * How long a request waits for its answer to be recorded before it is told 503; default 2.5 s (Slack gives 3 s). The
+   * recording goes on, and Slack's retry joins it.
+   */
   readonly ackWithin?: ReturnType<typeof seconds>;
 }
 
+/** The shape `@agboss/core/http` mounts (agbossjs/agboss#1617): the adapter reads the body and hands over what came. */
 export interface SlackWebhookListener {
+  readonly kind: "raw-body";
   /** Mount on the route Slack posts to (interactivity and event subscriptions): the raw body, as it came. */
-  handler(request: SlackWebhookRequest): Promise<SlackWebhookResponse>;
-  /** Resolves when every answer started so far has settled: await it before `app.close()`. */
-  settled(): Promise<void>;
+  readonly handle: (request: SlackWebhookRequest) => Promise<SlackWebhookResponse>;
+  /** What the options say: the adapter reads no more of a body (its own default is 1 MiB too). */
+  readonly maxBodyBytes: Bytes;
+  /** Resolves when every answer started so far has settled, one still running after its request was answered too, and its person was told: await it before `app.close()`. */
+  readonly settled: () => Promise<void>;
 }
 
-const STATUS: Readonly<Record<DispatchOutcome, number>> = {
-  [DispatchOutcome.Resumed]: 200,
-  [DispatchOutcome.Duplicate]: 200,
-  [DispatchOutcome.Ignored]: 200,
-  [DispatchOutcome.Unknown]: 404,
-  [DispatchOutcome.Forbidden]: 403,
-  [DispatchOutcome.Failed]: 500,
-};
+/** A 5xx asks Slack for the payload again: only for what that may mend. A refusal is told to the person instead. */
+const statusOf = (outcome: DispatchOutcome): number =>
+  outcome === DispatchOutcome.Failed ? 500 : 200;
 
 const DEFAULT_ACK = seconds(2.5);
+/** Slack repeats an event three times: almost at once, after a minute and after five. */
+const LAST_RETRY = "3";
 /** Slack's interactivity and event bodies are a few KB; a megabyte is far above any real one. */
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 
 /**
  * Signed HTTPS webhooks: Slack's v0 signature over the raw body is checked first (constant time,
- * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. An
- * answer that takes longer than Slack's 3 seconds is acknowledged with 200 and finishes in the
- * listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
+ * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. A 200
+ * means that the answer is recorded, never can be, or could not be confirmed within `ANSWER_RETRY_FOR`. One that is not recorded within Slack's 3 seconds is told 503 and
+ * finishes in the listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
  * is told to the inbound metric once: what is refused before it is dispatched here, the rest by the
  * dispatcher when its answer has settled.
  */
@@ -65,12 +69,12 @@ export function slackWebhookListener(
   const services = servicesOf(app, options);
   const { clock, logger } = services;
   const dispatcher = new SlackDispatcher(app, options, services);
-  const maxBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxBodyBytes = bytes(options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES);
   const answer = async (
     request: SlackWebhookRequest,
     origin: InboundOrigin,
   ): Promise<SlackWebhookResponse> => {
-    if (Buffer.byteLength(request.body) > maxBytes) {
+    if (Buffer.byteLength(request.body) > maxBodyBytes) {
       dispatcher.report(DispatchOutcome.Ignored, origin);
       return { status: 413 };
     }
@@ -90,12 +94,13 @@ export function slackWebhookListener(
     const work = dispatcher.dispatch(read.inbound, {
       ...origin,
       traceContext: traceContextOf(request),
+      isLast: headerOf(request, "x-slack-retry-num") === LAST_RETRY,
     });
     const outcome = await within(work, clock, options);
-    return { status: STATUS[outcome] };
+    return { status: outcome === undefined ? 503 : statusOf(outcome) };
   };
   // never a rejection for the route to leave unhandled: what cannot be answered is a bare 500
-  const handler = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
+  const handle = (request: SlackWebhookRequest): Promise<SlackWebhookResponse> => {
     const origin: InboundOrigin = { transport: "webhook", receivedAt: clock.now() };
     return answer(request, origin).catch((error: unknown) => {
       logger.warn("slack.webhook-failed", {
@@ -105,7 +110,7 @@ export function slackWebhookListener(
       return { status: 500 };
     });
   };
-  return { handler, settled: () => dispatcher.settled() };
+  return { kind: "raw-body", handle, maxBodyBytes, settled: () => dispatcher.settled() };
 }
 
 /** Whether the request is Slack's own and fresh: the signature over its raw body, the timestamp on `clock`. */
@@ -124,16 +129,14 @@ async function verdictOf(
   });
 }
 
-/** The outcome of `work`, or `Resumed` once the ack budget has passed: the answer goes on in the background. */
+/** The outcome of `work`; `undefined` once the budget has passed: it is not known, and the work goes on. */
 async function within(
   work: Promise<DispatchOutcome>,
   clock: SlackClock,
   options: SlackWebhookOptions,
-): Promise<DispatchOutcome> {
+): Promise<DispatchOutcome | undefined> {
   const stop = new AbortController();
-  const budget = clock
-    .sleep(options.ackWithin ?? DEFAULT_ACK, stop.signal)
-    .then(() => DispatchOutcome.Resumed);
+  const budget = clock.sleep(options.ackWithin ?? DEFAULT_ACK, stop.signal).then(() => undefined);
   try {
     return await Promise.race([work, budget]);
   } finally {

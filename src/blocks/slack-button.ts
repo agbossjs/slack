@@ -7,7 +7,7 @@ export interface SlackButton {
   readonly actionId: string;
   readonly label: string;
   readonly style?: "primary" | "danger";
-  /** What `app.resume` gets as the pause's decision. */
+  /** What `app.enqueueResume` gets as the pause's decision. */
   readonly decision: unknown;
 }
 

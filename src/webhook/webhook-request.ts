@@ -4,7 +4,7 @@ import { inboundOf, type SlackInbound } from "../dispatch/slack-inbound.js";
 
 /** An HTTP request as the route hands it over: header names in any case, the body untouched. */
 export interface SlackWebhookRequest {
-  readonly headers: Readonly<Record<string, string | undefined>>;
+  readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
   /** The raw bytes (or their text) Slack sent: the signature covers exactly these. */
   readonly body: string | Uint8Array;
 }
@@ -21,9 +21,10 @@ export type PayloadRead =
   | { readonly kind: "inbound"; readonly inbound: SlackInbound }
   | { readonly kind: "unreadable" };
 
-/** A header's value whatever the case of its name. */
+/** A header's value (the first of several) whatever the case of its name. */
 export function headerOf(request: SlackWebhookRequest, name: string): string | undefined {
-  return Object.entries(request.headers).find(([key]) => key.toLowerCase() === name)?.[1];
+  const value = Object.entries(request.headers).find(([key]) => key.toLowerCase() === name)?.[1];
+  return typeof value === "string" ? value : value?.[0];
 }
 
 /**

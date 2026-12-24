@@ -9,32 +9,18 @@ import {
   type ChannelPauseJoinFailedEvent,
   type ChannelPauseReassignedEvent,
   type ChannelPauseTimeoutChangedEvent,
+  type ChannelVerifies,
+  type PauseAssignment,
 } from "@agboss/core";
 import { howToAnswer, missingInputOf } from "../blocks/missing-input.js";
 import { pauseCard, type Card, type CardContext } from "../blocks/pause-card.js";
-import { APPROVAL_BUTTONS, type SlackButton } from "../blocks/slack-button.js";
-import type { SlackApiClient, SlackMessageRef } from "../client/slack-api.js";
+import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
+import type { SlackMessageRef } from "../client/slack-api.js";
 import { SILENT_LOGGER, type SlackLogger } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
 import { refOf, refText } from "./message-ref.js";
+import type { SlackChannelOptions } from "./slack-channel-options.js";
 import { closedStatus, deadlineStatus, expiringStatus } from "./notice-status.js";
-
-export interface SlackChannelOptions {
-  readonly api: SlackApiClient;
-  /** The Slack channel (or user) id cards are posted to. */
-  readonly channel: string | ((ask: { readonly assignees?: readonly string[] }) => string);
-  /**
-   * Default Approve / Reject (`ApprovalDecision`); an `@ExternalTask` lists its own answers. The ask of
-   * `HoldMissingInputTask` has none by default: it is answered with the value, in the card's thread.
-   */
-  readonly buttons?: readonly SlackButton[];
-  /** The card's title from what the pause asks; default names the tool, or says a task is waiting. */
-  readonly title?: (context: CardContext) => string;
-  /** Where the channel says what it set aside (a notice with no card to edit); default: nowhere. */
-  readonly logger?: SlackLogger;
-  /** How many deliveries and messages are remembered in this process; default 2048. */
-  readonly memory?: number;
-}
 
 const DEFAULT_MEMORY = 2048;
 
@@ -52,7 +38,7 @@ interface Notice {
 interface CardShape {
   readonly open: boolean;
   readonly status?: string;
-  readonly assignees?: readonly string[];
+  readonly assignment?: PauseAssignment;
 }
 
 const defaultTitle = (view: CardContext): string =>
@@ -75,8 +61,19 @@ export class SlackChannel<TTarget = never> {
   readonly #sent = new Map<string, SlackMessageRef>();
   readonly #logger: SlackLogger;
 
+  /**
+   * What the listeners verify of a person: membership of a Slack channel or user group, asked at the time of the answer, and
+   * the workspace every payload names; with `teamId`, that one alone.
+   */
+  readonly verifies: ChannelVerifies;
+
   constructor(options: SlackChannelOptions) {
     this.#options = options;
+    const { teamId } = options;
+    this.verifies = {
+      groups: true,
+      ...(teamId === undefined ? { orgs: true } : { orgId: teamId }),
+    };
     this.#deliveries = new OnceLedger(options.memory ?? DEFAULT_MEMORY);
     this.#logger = options.logger ?? SILENT_LOGGER;
   }
@@ -116,7 +113,7 @@ export class SlackChannel<TTarget = never> {
     await this.#refresh(event, {
       open: true,
       status: "Reassigned",
-      assignees: event.assignees,
+      assignment: event,
     });
   }
 
@@ -160,7 +157,8 @@ export class SlackChannel<TTarget = never> {
         const context = {
           input: event.input,
           toolCall: event.toolCall,
-          assignees: shape.assignees,
+          assignees: shape.assignment?.assignees,
+          assigneeGroups: shape.assignment?.assigneeGroups,
         };
         await this.#options.api.updateMessage(ref, this.#cardOf(context, event.pauseId, shape));
       },

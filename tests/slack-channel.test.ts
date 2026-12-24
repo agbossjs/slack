@@ -24,6 +24,7 @@ beforeEach(() => {
   debugged = [];
   const logger: SlackLogger = {
     warn: (code) => warned.push(code),
+    error: () => undefined,
     debug: (code) => debugged.push(code),
   };
   channel = new SlackChannel({
@@ -185,11 +186,21 @@ describe("lifecycle notices", () => {
       previousChannel: "b",
       channel: "c",
       assignees: ["U0NEW"],
+      assigneeGroups: ["C0ROOM"],
     };
     await channel.onPauseReassigned(event as never);
     await channel.onPauseReassigned(event as never);
     expect(slack.callsTo("chat.update")).toHaveLength(1);
-    expect(JSON.stringify(slack.callsTo("chat.update")[0]?.body)).toContain("<@U0NEW>");
+    expect(JSON.stringify(slack.callsTo("chat.update")[0]?.body)).toContain(
+      "For: <#C0ROOM> <@U0NEW>",
+    );
+  });
+
+  it("says what its listeners verify: membership, and any workspace or the one it serves", () => {
+    expect(channel.verifies).toStrictEqual({ groups: true, orgs: true });
+    const api = slack.api(new VirtualClock());
+    const acme = new SlackChannel({ api, channel: "C100", teamId: "T_ACME" });
+    expect(acme.verifies).toStrictEqual({ groups: true, orgId: "T_ACME" });
   });
 
   it("onPauseAnswerNotTaken and onPauseJoinFailed end the card", async () => {
@@ -251,7 +262,11 @@ describe("lifecycle notices", () => {
       closedAt: new Date(),
     } as never);
     await anotherPod({
-      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
+      logger: {
+        warn: (code) => warned.push(code),
+        error: () => undefined,
+        debug: (code) => debugged.push(code),
+      },
     }).onPauseExpiring({
       ...event,
       expiresAt: new Date(),
@@ -481,7 +496,11 @@ describe("what a channel remembers", () => {
       api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
       memory,
-      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
+      logger: {
+        warn: (code) => warned.push(code),
+        error: () => undefined,
+        debug: (code) => debugged.push(code),
+      },
     });
   }
   const replacing = (pod: SlackChannel, pauseId: string) =>
