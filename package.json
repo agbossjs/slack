@@ -55,7 +55,10 @@
     "check:knip": "knip",
     "check:static": "npm run check:root && npm run format:check && npm run check:suppressions && npm run lint && npm run typecheck && npm run check:knip",
     "check": "npm run check:static && npm test",
-    "test:mutation": "stryker run"
+    "test:mutation": "stryker run",
+    "pack:framework": "node scripts/pack-framework.mjs",
+    "install:packed": "node scripts/install-packed.mjs",
+    "install:published": "node scripts/install-published.mjs"
   },
   "peerDependencies": {
     "@agboss/core": "^0.1.3"
