@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { errorName } from "../src/support/logger.js";
 import { inboundOf } from "../src/dispatch/slack-inbound.js";
-import { clickPayload, replyEvent } from "./support/signed.js";
+import { ANSWERED_AT, clickPayload, replyEvent } from "./support/signed.js";
 
 const without = (payload: Record<string, unknown>, path: string[]): Record<string, unknown> => {
   const copy = structuredClone<Record<string, unknown>>(payload);
@@ -15,12 +15,13 @@ describe("reading a block action", () => {
   it("reads the button, the pause it carries, the actor, the message and a key of this click", () => {
     expect(inboundOf(clickPayload())).toStrictEqual({
       kind: "action",
-      key: "a:trigger-1:1700000000.0001",
+      key: "a:trigger-1:1767603600.0000",
       actionId: "agboss_approve",
       pauseId: "0123456789abcdef0123456789abcdef",
       actor: { id: "U_APPROVER", orgId: "T_ACME" },
       envelopeTeamId: "T_ACME",
       message: { channel: "C100", ts: "111.222" },
+      answeredAt: ANSWERED_AT,
     });
   });
 
@@ -100,6 +101,7 @@ describe("reading a threaded reply", () => {
       said: { text: "fine" },
       actor: { id: "U_REPLIER", orgId: "T_ACME" },
       envelopeTeamId: "T_ACME",
+      answeredAt: ANSWERED_AT,
     });
   });
 

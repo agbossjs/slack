@@ -14,8 +14,10 @@ export enum DispatchOutcome {
   Unknown = "unknown",
   /** The person, the team or the message is not allowed to answer. */
   Forbidden = "forbidden",
-  /** Something failed that a retry may mend; nothing was recorded. */
+  /** Something failed that a retry may mend; the answer is not known to be recorded. */
   Failed = "failed",
+  /** It failed for as long as it may be tried: nobody knows whether the answer was recorded, and the person was told so. */
+  Unconfirmed = "unconfirmed",
 }
 
 /** Outcomes worth remembering: the same payload need not be looked at again. */
@@ -24,4 +26,5 @@ export const isSettled = (outcome: DispatchOutcome): boolean =>
   outcome === DispatchOutcome.Duplicate ||
   outcome === DispatchOutcome.Closed ||
   outcome === DispatchOutcome.NotTaken ||
-  outcome === DispatchOutcome.Forbidden;
+  outcome === DispatchOutcome.Forbidden ||
+  outcome === DispatchOutcome.Unconfirmed;

@@ -28,6 +28,12 @@ export function signedRequest(
   };
 }
 
+/** When a click or a reply is given unless a test says so: where the tests' clocks begin. */
+export const ANSWERED_AT = new Date("2026-01-05T09:00:00.000Z");
+
+/** A time as Slack writes it. */
+const tsOf = (at = ANSWERED_AT): string => (at.getTime() / 1000).toFixed(4);
+
 export interface ClickOptions {
   readonly pauseId?: string;
   readonly actionId?: string;
@@ -36,6 +42,8 @@ export interface ClickOptions {
   readonly channel?: string;
   readonly ts?: string;
   readonly triggerId?: string;
+  /** When it was clicked; default `ANSWERED_AT`. */
+  readonly at?: Date;
 }
 
 /** The `block_actions` payload of a click on a card's button. */
@@ -51,7 +59,7 @@ export function clickPayload(options: ClickOptions = {}): Record<string, unknown
       {
         action_id: options.actionId ?? "agboss_approve",
         value: options.pauseId ?? "0123456789abcdef0123456789abcdef",
-        action_ts: "1700000000.0001",
+        action_ts: tsOf(options.at),
       },
     ],
   };
@@ -86,7 +94,7 @@ export function replyEvent(
       user: "U_REPLIER",
       text: onTheWire(text),
       channel: "C100",
-      ts: "111.500",
+      ts: `${String(ANSWERED_AT.getTime() / 1000)}.000500`,
       thread_ts: "111.222",
       ...extra,
     },

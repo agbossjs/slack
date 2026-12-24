@@ -261,7 +261,11 @@ describe("lifecycle notices", () => {
       closedAt: new Date(),
     } as never);
     await anotherPod({
-      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
+      logger: {
+        warn: (code) => warned.push(code),
+        error: () => undefined,
+        debug: (code) => debugged.push(code),
+      },
     }).onPauseExpiring({
       ...event,
       expiresAt: new Date(),
@@ -491,7 +495,11 @@ describe("what a channel remembers", () => {
       api: slack.api(new VirtualClock(new Date("2026-01-05T09:00:00.000Z"))),
       channel: "C100",
       memory,
-      logger: { warn: (code) => warned.push(code), debug: (code) => debugged.push(code) },
+      logger: {
+        warn: (code) => warned.push(code),
+        error: () => undefined,
+        debug: (code) => debugged.push(code),
+      },
     });
   }
   const replacing = (pod: SlackChannel, pauseId: string) =>

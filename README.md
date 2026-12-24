@@ -142,14 +142,14 @@ export async function listenOverSocketMode(app: SlackPauseApp, api: SlackApiClie
 
 `@agboss/slack` checks every webhook request before it reads the body, and fails closed. The table lists the status each case gets; the limits are constants of [`slack-signature.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/signing/slack-signature.ts) and [`slack-webhook.ts`](https://github.com/agbossjs/slack/blob/slack-v0.1.3/src/webhook/slack-webhook.ts).
 
-| Case                                                                                                                    | Status |
-| ----------------------------------------------------------------------------------------------------------------------- | ------ |
-| Body larger than 1 MiB (`maxBodyBytes`), checked first                                                                  | 413    |
-| Signature missing, malformed, wrong, or timestamp more than 5 minutes (`SLACK_REPLAY_WINDOW_MS`) from the runtime clock | 401    |
-| Signed body that is not a readable payload                                                                              | 400    |
-| The signing secret cannot be read, or the answer could not be recorded                                                  | 500    |
-| The answer is not recorded within `ackWithin` (2.5 seconds); it goes on, and Slack's retry joins it                     | 503    |
-| Anything else that is signed: an answer recorded, a retry, a refusal that no retry can change (the person is told)      | 200    |
+| Case                                                                                                                       | Status |
+| -------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Body larger than 1 MiB (`maxBodyBytes`), checked first                                                                     | 413    |
+| Signature missing, malformed, wrong, or timestamp more than 5 minutes (`SLACK_REPLAY_WINDOW_MS`) from the runtime clock    | 401    |
+| Signed body that is not a readable payload                                                                                 | 400    |
+| The signing secret cannot be read, or the answer could not be recorded                                                     | 500    |
+| The answer is not recorded within `ackWithin` (2.5 seconds); it goes on, and Slack's retry joins it                        | 503    |
+| Anything else that is signed: an answer recorded, a retry, a refusal no retry can change, an answer let go after 5 minutes | 200    |
 
 ## How does @agboss/slack bind a click to its pause?
 
@@ -159,7 +159,8 @@ A click answers one pause and nothing else. The listener finds the pause by the 
 - **Which pause:** the one whose card is exactly the message that was clicked or replied to, found with the core's `findChannelPauses`. Give the listener the application that `createApp` returned, not an object that wraps it: the lookup works on the instance. `app.listPauses` masks a card's reference by the application's PII policies, and a message's `ts` reads like a phone number.
 - **Retries:** a Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once; two listeners racing for one pause are settled by the core, and the second sees it closed.
 - **Only what the person typed is a reply:** the quotes and code blocks above the words and the mention of the bot the message opens with are left out, because the card itself shows a line that would answer it, and the content of a forwarded message is never read. A quote or a code block below the words may take them back, so such a reply is no answer. Write a value as plain text: one in a code block is not read. The person is told in both cases.
-- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is already answered or closed, it is on hold, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. A click that could not be recorded asks them to press again. An answer this instance cannot take now, while another one may (during a rolling deployment the pause's channel may be another build's), gets words of its own and a 500, never a 200. A message that cannot be sent is logged as `slack.tell-failed`.
+- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is already answered or closed, it is on hold, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. No text to the person names who answered.
+- **An answer that failed:** the store may be down, `permitAnswer` or a directory may fail, or during a rolling deployment the pause's channel may be another build's. It gets a 500, never a 200. A reply is sent again by Slack, so its person reads "We could not check your answer yet. We keep trying for a few minutes and it may still count; you need not answer again." A click never is, so its person is told at once to look at the card before they answer again. Five minutes after the answer was given (the core's `ANSWER_RETRY_FOR`, by Slack's own time of it), or at Slack's last repeat, it is let go: a 200, `slack.answer-unconfirmed` in the log as an error, and the person reads "We could not confirm your answer. Look at the card before you answer again." No text says that the answer was not recorded, because a store may fail after its write. A message that cannot be sent is logged as `slack.tell-failed`.
 - **Slow answers:** an answer not recorded within 2.5 seconds (`ackWithin`) gets a 503, never a 200, and finishes in the listener's in-flight set.
 - **Logs:** no token, signing secret, request body or message text is logged.
 
@@ -235,8 +236,8 @@ A `traceparent` (and `tracestate`) header on a webhook request is handed to `app
 
 - **Repeated sends:** Slack has no idempotency key for `chat.postMessage`, so a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
 - **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
-- **Socket Mode:** an envelope is acknowledged once its answer is recorded or can never be. One whose answer fails for a transient reason is not acknowledged and is logged (`slack.dispatch-failed`), so Slack may deliver it again.
-- **When Slack's repeats are used up:** Slack repeats a message event a few times and a click never. An answer that still could not be recorded is then dropped by Slack, and this package keeps no copy: the pause stays open, its card can still be answered, and the person was told at the first failure to answer again.
+- **Socket Mode:** an envelope is acknowledged once its answer is recorded or can never be. One whose answer fails for a transient reason is not acknowledged and is logged (`slack.dispatch-failed`), so Slack may deliver it again, for five minutes after the answer was given.
+- **When Slack's repeats are used up:** Slack repeats a message event three times (almost at once, after a minute, after five) and a click never. At the last repeat an answer that still fails is let go, and the person is told to look at the card. This package keeps no copy: the pause stays open unless the answer was recorded after all, and its card can still be answered. If the last repeat never reaches this process, the person has only the first text.
 - **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).
 - **Time limit:** a Web API request that Slack does not answer within 30 seconds (`timeout`) fails with the code `timeout`. A `chat.postMessage` may have landed all the same, so the core's repeated send may post a second card.
 

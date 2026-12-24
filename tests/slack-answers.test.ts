@@ -35,6 +35,7 @@ let listener: SlackWebhookListener;
 
 const logger = {
   warn: (code: string, facts?: object) => logged.push(`${code} ${JSON.stringify(facts)}`),
+  error: (code: string, facts?: object) => logged.push(`${code} ${JSON.stringify(facts)}`),
   debug: () => undefined,
 };
 const epoch = (): number => Math.floor(clock.now().getTime() / 1000);
@@ -85,7 +86,7 @@ describe("a listener starts only on an application whose recorded answers somebo
   );
 });
 
-const ANSWERED = "This request was already answered. This click or reply changed nothing.";
+const ANSWERED = "This request was already answered.";
 const CLOSED = "This request is closed.";
 const GONE = "This button is not valid any more.";
 const UNFIT = "This request does not take that answer.";
@@ -185,7 +186,7 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
 });
 
 describe("an acknowledgement means the answer is recorded", () => {
-  it("a click whose recording outlasts the budget and then fails was never told 200; the person is told to press again", async () => {
+  it("a click whose recording outlasts the budget and then fails was never told 200; the person is told to look at the card", async () => {
     let release: () => void = () => undefined;
     app.gate = new Promise<void>((resolve) => (release = resolve));
     app.failures = [new Error("store down")];
@@ -198,7 +199,7 @@ describe("an acknowledgement means the answer is recorded", () => {
       {
         channel: "C100",
         user: "U_APPROVER",
-        text: "Your answer was not recorded. Please press the button again.",
+        text: "We do not know whether your answer was saved. Look at the card before you answer again.",
       },
     ]);
   });
@@ -222,7 +223,7 @@ describe("an acknowledgement means the answer is recorded", () => {
     const statuses = [await status(request), await status(request), await status(request)];
     expect(statuses).toStrictEqual([500, 500, 200]);
     expect((await told()).map((one) => one.text)).toStrictEqual([
-      "Your answer is not recorded yet. If the card does not change soon, please send it again.",
+      "We could not check your answer yet. We keep trying for a few minutes and it may still count; you need not answer again.",
     ]);
     expect(app.recorded).toHaveLength(1);
   });
@@ -260,7 +261,7 @@ describe("an acknowledgement means the answer is recorded", () => {
 });
 
 /** A thread the app can see and that holds none of its cards. */
-const ELSEWHERE = { thread_ts: "555.000", ts: "555.111" };
+const ELSEWHERE = { thread_ts: "555.000", ts: "1767603600.000900" };
 
 describe("people are told only of a card's thread", () => {
   it("a guest who writes in any other thread is told nothing; below a card they are told that they may not answer", async () => {

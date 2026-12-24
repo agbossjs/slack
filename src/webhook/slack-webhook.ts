@@ -49,13 +49,15 @@ const statusOf = (outcome: DispatchOutcome): number =>
   outcome === DispatchOutcome.Failed ? 500 : 200;
 
 const DEFAULT_ACK = seconds(2.5);
+/** Slack repeats an event three times: almost at once, after a minute and after five. */
+const LAST_RETRY = "3";
 /** Slack's interactivity and event bodies are a few KB; a megabyte is far above any real one. */
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 
 /**
  * Signed HTTPS webhooks: Slack's v0 signature over the raw body is checked first (constant time,
  * fail closed), then the timestamp against the runtime clock, and only then is the body parsed. A 200
- * means that the answer is recorded or never can be. One that is not recorded within Slack's 3 seconds is told 503 and
+ * means that the answer is recorded, never can be, or could not be confirmed within `ANSWER_RETRY_FOR`. One that is not recorded within Slack's 3 seconds is told 503 and
  * finishes in the listener's own in-flight set; Slack's retry of it is recognised and not applied twice. Every request
  * is told to the inbound metric once: what is refused before it is dispatched here, the rest by the
  * dispatcher when its answer has settled.
@@ -92,6 +94,7 @@ export function slackWebhookListener(
     const work = dispatcher.dispatch(read.inbound, {
       ...origin,
       traceContext: traceContextOf(request),
+      isLast: headerOf(request, "x-slack-retry-num") === LAST_RETRY,
     });
     const outcome = await within(work, clock, options);
     return { status: outcome === undefined ? 503 : statusOf(outcome) };

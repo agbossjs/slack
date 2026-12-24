@@ -24,7 +24,7 @@ const start = (): SlackSocketModeHandle => {
     api: slack.api(clock),
     channelName: CHANNEL_NAME,
     sockets: sockets.factory,
-    logger: { warn: (code) => warned.push(code), debug: () => undefined },
+    logger: { warn: (code) => warned.push(code), error: () => undefined, debug: () => undefined },
   });
   handles.push(handle);
   return handle;
@@ -384,7 +384,11 @@ describe("Socket Mode backoff and hello", () => {
       channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => facts.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     await clock.advance(seconds(1));
@@ -640,7 +644,11 @@ describe("Socket Mode leaves nothing behind", () => {
       channelName: CHANNEL_NAME,
       clock: spy,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => reasons.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => reasons.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     await clock.advance(seconds(10));
@@ -665,7 +673,11 @@ describe("Socket Mode leaves nothing behind", () => {
       channelName: CHANNEL_NAME,
       clock,
       sockets: sockets.factory,
-      logger: { warn: (_code, fact) => facts.push(fact), debug: () => undefined },
+      logger: {
+        warn: (_code, fact) => facts.push(fact),
+        error: () => undefined,
+        debug: () => undefined,
+      },
     });
     await settle();
     let stopped = false;

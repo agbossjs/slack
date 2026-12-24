@@ -14,6 +14,8 @@ export interface InboundOrigin {
   readonly receivedAt: Date;
   /** The trace the request came with (#1611); a Socket Mode envelope has no headers, so none. */
   readonly traceContext?: W3CTraceContext | undefined;
+  /** Slack said that it does not deliver this payload again: an answer that fails now is let go, and the person is told. */
+  readonly isLast?: boolean;
 }
 
 /** What became of a payload, in the core's words for the inbound metric (#1612). */
@@ -26,6 +28,7 @@ const INBOUND: Readonly<Record<DispatchOutcome, ChannelInboundOutcome>> = {
   [DispatchOutcome.Unknown]: "ignored",
   [DispatchOutcome.Forbidden]: "unauthorized",
   [DispatchOutcome.Failed]: "failed",
+  [DispatchOutcome.Unconfirmed]: "failed",
 };
 
 /**

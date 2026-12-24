@@ -1,9 +1,5 @@
 import { PauseClosedReason } from "@agboss/core";
-import {
-  channelRefusalOf,
-  ChannelRefusalReason,
-  type ChannelRefusal,
-} from "@agboss/core/channel-transport";
+import { ChannelRefusalReason, type ChannelRefusal } from "@agboss/core/channel-transport";
 import { DispatchOutcome } from "./dispatch-outcome.js";
 import type { Verified } from "./person-teller.js";
 import type { UnusableReply } from "./typed-text.js";
@@ -55,7 +51,7 @@ const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
   [ChannelRefusalReason.NotUnderstood]: DispatchOutcome.NotTaken,
   [ChannelRefusalReason.OnHold]: DispatchOutcome.NotTaken,
   [ChannelRefusalReason.LimitReached]: DispatchOutcome.NotTaken,
-  [ChannelRefusalReason.NotPossibleNow]: DispatchOutcome.Failed,
+  [ChannelRefusalReason.NotPossibleNow]: DispatchOutcome.Unconfirmed,
 };
 
 /** What the person is told of each refusal of the core. */
@@ -68,39 +64,26 @@ const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
   [ChannelRefusalReason.OnHold]: "This request is on hold. Please answer again later.",
   [ChannelRefusalReason.LimitReached]:
     "Your answer was not recorded: this run has reached one of its limits.",
+  // it may be recorded all the same, so this never says that it was not
   [ChannelRefusalReason.NotPossibleNow]:
-    "Your answer cannot be taken right now and was not recorded. Please try again in a few minutes.",
+    "We could not confirm your answer. Look at the card before you answer again.",
 };
 
-/** What a person is told of an answer that could not be recorded: Slack sends a reply again, never a click. */
-const FAILED_TEXT = {
-  action: "Your answer was not recorded. Please press the button again.",
-  reply: "Your answer is not recorded yet. If the card does not change soon, please send it again.",
-} as const;
-
-/** A repeat, the vendor's or a person's, of an answer that was recorded, or another person's answer that came later: neither is taken. */
+/**
+ * A repeat of an answer that was recorded, or another person's answer that came later. It may be the very answer that counts, whose
+ * first delivery failed after it was recorded, and a stranger may read it: it says neither that this one changed nothing nor who answered.
+ */
 const ANSWERED: Verdict = {
   outcome: DispatchOutcome.Duplicate,
-  text: "This request was already answered. This click or reply changed nothing.",
+  text: "This request was already answered.",
 };
 
 function textOf({ reason, expected }: ChannelRefusal): string {
   return expected === undefined ? TEXT[reason] : `${TEXT[reason]} Please write ${expected}.`;
 }
 
-/**
- * The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may: a store that is down, or an
- * answer another instance may take (`mayPass`).
- */
-export function refusalOf(error: unknown): Verdict | undefined {
-  const refusal = channelRefusalOf(error);
-  if (refusal === undefined || refusal.mayPass === true) return undefined;
+/** What the core's refusal means for the payload and the person; one that `mayPass` is no end yet (`failureOf`). */
+export function verdictOf(refusal: ChannelRefusal): Verdict {
   if (refusal.closedAs === PauseClosedReason.Answered) return ANSWERED;
   return { outcome: OUTCOME[refusal.reason], text: textOf(refusal) };
-}
-
-/** What the person is told of an answer that failed and is not recorded: the core's reason when it gave one. */
-export function failureText(error: unknown, kind: Verified["kind"]): string {
-  const refusal = channelRefusalOf(error);
-  return refusal === undefined ? FAILED_TEXT[kind] : textOf(refusal);
 }

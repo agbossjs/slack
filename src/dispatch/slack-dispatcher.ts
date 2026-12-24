@@ -1,22 +1,15 @@
 import { AllowInProcessState, type ResumeRequest, type W3CTraceContext } from "@agboss/core";
 import { assertTakesChannelAnswers, type ChannelPause } from "@agboss/core/channel-transport";
-import { APPROVAL_BUTTONS } from "../blocks/slack-button.js";
 import { refText } from "../channel/message-ref.js";
 import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import type { SlackServices } from "../support/services.js";
-import {
-  failureText,
-  GONE,
-  REFUSED,
-  refusalOf,
-  UNCHECKED,
-  unusableOf,
-  type Verdict,
-} from "./answer-refusal.js";
+import { GONE, REFUSED, UNCHECKED, unusableOf, type Verdict } from "./answer-refusal.js";
+import { requestOf } from "./answer-request.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
+import { failureOf, isPersonRefused } from "./failed-answer.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
 import { membershipOf } from "./membership.js";
 import { findByExternalRef, findByPauseId } from "./pause-lookup.js";
@@ -46,7 +39,7 @@ export class SlackDispatcher {
   readonly #options: SlackInboundOptions;
   readonly #services: SlackServices;
   readonly #seen: OnceLedger<Verdict>;
-  /** Who was told of a failure, for which card and in which outage: once, however many of their answers fail. */
+  /** The failures people were told of, by answer, and by card and outage. */
   readonly #failed: OnceLedger<void>;
   /** How many answers were recorded: an outage ends with the next one. */
   #recorded = 0;
@@ -67,38 +60,54 @@ export class SlackDispatcher {
       return Promise.resolve(this.report(DispatchOutcome.Forbidden, origin));
     if (inbound.kind === "ignore")
       return Promise.resolve(this.report(DispatchOutcome.Ignored, origin));
-    const work = this.#once(inbound, origin.traceContext).then((outcome) =>
-      this.report(outcome, origin),
-    );
+    const work = this.#once(inbound, origin).then((outcome) => this.report(outcome, origin));
     this.#track(work);
     return work;
   }
 
   /** The outcome of this delivery; a repeat of one handled before, or being handled, is a duplicate unless that failed. */
-  async #once(inbound: Verified, trace: W3CTraceContext | undefined): Promise<DispatchOutcome> {
+  async #once(inbound: Verified, origin: InboundOrigin): Promise<DispatchOutcome> {
     // the ledger calls the work at once or not at all: not called, this delivery repeats an earlier one
-    const delivery = { isRepeat: true, isOfCard: inbound.kind === "action" };
-    const handle = async (): Promise<Verdict> => {
+    const delivery = { isRepeat: true };
+    const answer = (): Promise<Verdict> => {
       delivery.isRepeat = false;
-      const found = await this.#find(inbound);
-      delivery.isOfCard ||= found !== undefined;
-      return this.#handle(inbound, found, trace);
+      return this.#answer(inbound, origin);
     };
+    const { outcome, text } = await this.#seen.run(inbound.key, answer, (one) =>
+      isSettled(one.outcome),
+    );
+    const isFailed = outcome === DispatchOutcome.Failed;
+    if (delivery.isRepeat) return isFailed ? outcome : DispatchOutcome.Duplicate;
+    if (text !== undefined)
+      this.#track(isFailed ? this.#tellFailed(inbound, text) : this.#tell(inbound, text));
+    return outcome;
+  }
+
+  /** Looks the pause up and records the answer; a failure of either ends in a verdict too. */
+  async #answer(inbound: Verified, { traceContext, isLast }: InboundOrigin): Promise<Verdict> {
+    let isOfCard = inbound.kind === "action";
     try {
-      const { outcome, text } = await this.#seen.run(inbound.key, handle, (one) =>
-        isSettled(one.outcome),
-      );
-      if (delivery.isRepeat) return DispatchOutcome.Duplicate;
-      if (text !== undefined) this.#track(this.#tell(inbound, text));
-      return outcome;
+      const found = await this.#find(inbound);
+      isOfCard ||= found !== undefined;
+      return await this.#handle(inbound, found, traceContext);
     } catch (error) {
-      this.#services.logger.warn("slack.dispatch-failed", { error: errorName(error) });
-      const tell = (): Promise<void> => this.#tell(inbound, failureText(error, inbound.kind));
-      // a reply whose thread is not known to hold a card may be any talk of the workspace
-      const told = `${String(this.#recorded)} ${refText(cardOf(inbound))} ${inbound.actor.id}`;
-      if (delivery.isOfCard) this.#track(this.#failed.run(told, tell, () => true));
-      return DispatchOutcome.Failed;
+      const now = this.#services.clock.now();
+      const verdict = failureOf(error, inbound, { now, isLast: isLast === true, isOfCard });
+      const facts = { error: errorName(error) };
+      if (verdict.outcome === DispatchOutcome.Failed)
+        this.#services.logger.warn("slack.dispatch-failed", facts);
+      if (verdict.outcome === DispatchOutcome.Unconfirmed)
+        this.#services.logger.error("slack.answer-unconfirmed", facts);
+      return verdict;
     }
+  }
+
+  /** Once for an answer, and once for a card and an outage, however many of the person's answers fail in it. */
+  #tellFailed(inbound: Verified, text: string): Promise<void> {
+    const outage = `${String(this.#recorded)} ${refText(cardOf(inbound))} ${inbound.actor.id} ${text}`;
+    const once = (key: string, tell: () => Promise<void>) =>
+      this.#failed.run(key, tell, () => true);
+    return once(`${inbound.key} ${text}`, () => once(outage, () => this.#tell(inbound, text)));
   }
 
   #tell(inbound: Verified, text: string): Promise<void> {
@@ -139,7 +148,7 @@ export class SlackDispatcher {
   ): Promise<Verdict> {
     const refused = this.#refusalBefore(inbound, found);
     if (refused !== undefined || found === undefined) return refused ?? GONE;
-    const request = this.#requestOf(inbound, found.pauseId);
+    const request = requestOf(inbound, found.pauseId, this.#options.buttons);
     return request === undefined ? IGNORED : this.#record(request, inbound, found, traceContext);
   }
 
@@ -162,9 +171,8 @@ export class SlackDispatcher {
       this.#recorded += 1;
       return { outcome: DispatchOutcome.Resumed };
     } catch (error) {
-      const refusal = refusalOf(error);
-      if (refusal === undefined) throw error;
-      return isUnchecked && refusal.outcome === DispatchOutcome.Forbidden ? UNCHECKED : refusal;
+      if (isUnchecked && isPersonRefused(error)) return UNCHECKED;
+      throw error;
     }
   }
 
@@ -188,13 +196,5 @@ export class SlackDispatcher {
     return (
       found.channel === this.#options.channelName && found.externalRef === refText(cardOf(inbound))
     );
-  }
-
-  #requestOf(inbound: Verified, pauseId: string): ResumeRequest | undefined {
-    if (inbound.kind === "reply")
-      return "text" in inbound.said ? { pauseId, reply: inbound.said.text } : undefined;
-    const buttons = this.#options.buttons ?? APPROVAL_BUTTONS;
-    const button = buttons.find((one) => one.actionId === inbound.actionId);
-    return button === undefined ? undefined : { pauseId, decision: button.decision };
   }
 }

@@ -32,8 +32,12 @@ const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED
 
 const ASK = { input: { amount: 10 }, trail: [] };
 
-/** Told of an answer that may be recorded yet: the contract's `told()` is of answers refused, and this is none. */
-const NOT_RECORDED = "Your answer was not recorded. Please press the button again.";
+/**
+ * Told of a click that failed and may be recorded: Slack never sends one again, so its person must hear of it at once. The contract
+ * has a vendor that repeats it, and nobody told until its time is up.
+ */
+const NOT_KNOWN =
+  "We do not know whether your answer was saved. Look at the card before you answer again.";
 
 async function slackHarness({
   app,
@@ -63,19 +67,23 @@ async function slackHarness({
       channel: card.channel,
       ts: card.ts,
       triggerId: nonce,
+      at: clock.now(),
     });
   };
   let nonce = 0;
-  /** One round of Socket Mode: Slack delivers the payload to a connection of its own. */
+  const sockets = new FakeSockets();
+  let socketMode: ReturnType<typeof startSlackSocketMode> | undefined;
+  /** One delivery over Socket Mode, on the connection this pod keeps. */
   const deliver = async (payload: Record<string, unknown>): Promise<undefined> => {
-    const sockets = new FakeSockets();
     const options = { api, sockets: sockets.factory, channelName, allTenants: true } as const;
-    const handle = startSlackSocketMode(app, options);
-    await settle();
-    sockets.opened[0]?.hello();
-    await settle();
+    if (socketMode === undefined) {
+      socketMode = startSlackSocketMode(app, options);
+      await settle();
+      sockets.opened[0]?.hello();
+      await settle();
+    }
     sockets.opened[0]?.receive({ envelope_id: "env-1", type: "interactive", payload });
-    await handle.stop();
+    await settle();
     return undefined;
   };
   /** The payload Slack holds: it is delivered again. */
@@ -92,6 +100,11 @@ async function slackHarness({
       const signed = signedRequest(body, stamp, "application/x-www-form-urlencoded");
       return { headers: signed.headers as Record<string, string>, body };
     },
+    redelivery: ({ body }) => {
+      const stamp = Math.floor(clock.now().getTime() / 1000);
+      const again = signedRequest(body, stamp, "application/x-www-form-urlencoded");
+      return { headers: again.headers as Record<string, string>, body };
+    },
     handle: async ({ headers, body }) => {
       const { status } = await listener.handle({ headers, body });
       await listener.settled(); // its person was told
@@ -103,11 +116,14 @@ async function slackHarness({
       return deliver(held);
     },
     natFreeAgain: () => deliver(held),
+    close: async () => {
+      await socketMode?.stop();
+    },
     told: () =>
       slack
         .callsTo("chat.postEphemeral")
         .map((call) => asTyped(String(call.body.text))) // as the person reads it
-        .filter((text) => text !== NOT_RECORDED),
+        .filter((text) => text !== NOT_KNOWN),
     upstreamEdits: (pauseId) =>
       slack.callsTo("chat.update").filter((call) => call.body.ts === tsOf(pauseId)).length,
     isReplaced: (pauseId) =>

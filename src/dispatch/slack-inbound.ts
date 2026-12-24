@@ -20,6 +20,8 @@ export type SlackInbound =
       /** The team the envelope names; it may differ from the user's own in a shared (Slack Connect) channel. */
       readonly envelopeTeamId?: string;
       readonly message: SlackMessageRef;
+      /** When Slack says the person clicked; no time at all when it does not, and then it is not retried. */
+      readonly answeredAt: Date;
     }
   | {
       readonly kind: "reply";
@@ -29,6 +31,7 @@ export type SlackInbound =
       readonly said: TypedReply;
       readonly actor: SlackActor;
       readonly envelopeTeamId?: string;
+      readonly answeredAt: Date;
     }
   /** A block action whose identity or message is missing: refused, never guessed. */
   | { readonly kind: "invalid" }
@@ -72,17 +75,26 @@ function messageOf(payload: JsonObject): SlackMessageRef | undefined {
   return channel === undefined || ts === undefined ? undefined : { channel, ts };
 }
 
-/** The button pressed: its id, the pause id it carries, and the key of this click. */
-function clickOf(
-  payload: JsonObject,
-): { actionId: string; pauseId: string; key: string } | undefined {
+/** Slack's own time of a click or a message (`<epoch seconds>.<sequence>`): the same at every delivery. */
+const timeOf = (ts: string | undefined): Date => new Date(Number(ts) * 1000);
+
+interface Click {
+  readonly actionId: string;
+  readonly pauseId: string;
+  readonly key: string;
+  readonly answeredAt: Date;
+}
+
+/** The button pressed: its id, the pause id it carries, the key of this click and its time. */
+function clickOf(payload: JsonObject): Click | undefined {
   const first = asObject(Array.isArray(payload.actions) ? payload.actions[0] : undefined);
   if (first === undefined) return undefined;
   const actionId = textOf(first.action_id);
   const pauseId = textOf(first.value);
   if (actionId === undefined || pauseId === undefined) return undefined;
-  const stamp = textOf(first.action_ts) ?? digestOf(payload);
-  return { actionId, pauseId, key: `a:${textOf(payload.trigger_id) ?? ""}:${stamp}` };
+  const ts = textOf(first.action_ts);
+  const key = `a:${textOf(payload.trigger_id) ?? ""}:${ts ?? digestOf(payload)}`;
+  return { actionId, pauseId, key, answeredAt: timeOf(ts) };
 }
 
 /** Reads a block-action payload (`type: "block_actions"`). */
@@ -140,6 +152,7 @@ function replyOf(payload: JsonObject): SlackInbound {
     key: `e:${textOf(payload.event_id) ?? digestOf(payload)}`,
     thread: reply.thread,
     said: reply.said,
+    answeredAt: timeOf(textOf(event?.ts)),
   };
 }
 
