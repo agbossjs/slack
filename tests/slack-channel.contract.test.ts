@@ -125,7 +125,7 @@ async function slackHarness({
       slack
         .callsTo("chat.postEphemeral")
         .map((call) => asTyped(String(call.body.text))) // as the person reads it
-        .filter((text) => text !== NOT_KNOWN),
+        .filter((_, i, all) => i !== all.indexOf(NOT_KNOWN)), // once: said again, the contract hears it
     upstreamEdits: (pauseId) =>
       slack.callsTo("chat.update").filter((call) => call.body.ts === tsOf(pauseId)).length,
     isReplaced: (pauseId) =>
