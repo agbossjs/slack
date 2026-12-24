@@ -22,7 +22,7 @@ const NOT_NOW =
   "Your answer cannot be taken right now and was not recorded. Please try again in a few minutes.";
 const logger = { warn: () => undefined, debug: () => undefined };
 const otherBuilds = (): Error =>
-  new ExecutionError.IncompatibleResume({ message: "another build" });
+  new ExecutionError.IncompatibleResume({ message: "another build" } as never);
 
 let clock: VirtualClock;
 let app: FakeApp;
