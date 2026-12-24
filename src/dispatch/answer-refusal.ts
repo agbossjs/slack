@@ -5,6 +5,7 @@ import {
   type ChannelRefusal,
 } from "@agboss/core/channel-transport";
 import { DispatchOutcome } from "./dispatch-outcome.js";
+import type { Verified } from "./person-teller.js";
 
 /** How a payload ended, and what the person is told of it (nothing: the card says it, or it was not for a pause). */
 export interface Verdict {
@@ -21,6 +22,11 @@ export const REFUSED: Verdict = {
   outcome: DispatchOutcome.Forbidden,
   text: "You may not answer this request.",
 };
+/** Refused, but Slack did not say whether the person is of the group the request is for. */
+export const UNCHECKED: Verdict = {
+  outcome: DispatchOutcome.Forbidden,
+  text: "I could not check whether you may answer this request, so nothing was recorded. Please try again.",
+};
 
 const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
   [ChannelRefusalReason.Closed]: DispatchOutcome.Closed,
@@ -30,9 +36,10 @@ const OUTCOME: Readonly<Record<ChannelRefusalReason, DispatchOutcome>> = {
   [ChannelRefusalReason.NotUnderstood]: DispatchOutcome.NotTaken,
   [ChannelRefusalReason.OnHold]: DispatchOutcome.NotTaken,
   [ChannelRefusalReason.LimitReached]: DispatchOutcome.NotTaken,
+  [ChannelRefusalReason.NotPossibleNow]: DispatchOutcome.Failed,
 };
 
-/** What the person is told of each refusal the core gives for good. */
+/** What the person is told of each refusal of the core. */
 const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
   [ChannelRefusalReason.Closed]: "This request is closed.",
   [ChannelRefusalReason.UnknownPause]: "This request is closed.",
@@ -42,7 +49,15 @@ const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
   [ChannelRefusalReason.OnHold]: "This request is on hold. Please answer again later.",
   [ChannelRefusalReason.LimitReached]:
     "Your answer was not recorded: this run has reached one of its limits.",
+  [ChannelRefusalReason.NotPossibleNow]:
+    "Your answer cannot be taken right now and was not recorded. Please try again in a few minutes.",
 };
+
+/** What a person is told of an answer that could not be recorded: Slack sends a reply again, never a click. */
+const FAILED_TEXT = {
+  action: "Your answer was not recorded. Please press the button again.",
+  reply: "Your answer is not recorded yet. If the card does not change soon, please send it again.",
+} as const;
 
 /** A repeat, the vendor's or a person's, of an answer that was recorded, or another person's answer that came later: neither is taken. */
 const ANSWERED: Verdict = {
@@ -54,9 +69,19 @@ function textOf({ reason, expected }: ChannelRefusal): string {
   return expected === undefined ? TEXT[reason] : `${TEXT[reason]} Please write ${expected}.`;
 }
 
-/** The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may (a store that is down). */
+/**
+ * The core's refusal of an answer that no retry can mend; `undefined` for a failure that one may: a store that is down, or an
+ * answer another instance may take (`mayPass`).
+ */
 export function refusalOf(error: unknown): Verdict | undefined {
   const refusal = channelRefusalOf(error);
-  if (refusal?.closedAs === PauseClosedReason.Answered) return ANSWERED;
-  return refusal && { outcome: OUTCOME[refusal.reason], text: textOf(refusal) };
+  if (refusal === undefined || refusal.mayPass === true) return undefined;
+  if (refusal.closedAs === PauseClosedReason.Answered) return ANSWERED;
+  return { outcome: OUTCOME[refusal.reason], text: textOf(refusal) };
+}
+
+/** What the person is told of an answer that failed and is not recorded: the core's reason when it gave one. */
+export function failureText(error: unknown, kind: Verified["kind"]): string {
+  const refusal = channelRefusalOf(error);
+  return refusal === undefined ? FAILED_TEXT[kind] : textOf(refusal);
 }

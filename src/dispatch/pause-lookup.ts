@@ -3,6 +3,10 @@ import { findChannelPauses, type ChannelPause } from "@agboss/core/channel-trans
 import type { SlackPauseApp } from "../support/pause-app.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
 
+/** Whose pauses are looked up: the tenant's, every tenant's when the listener serves them all, else the application's one. */
+const scopeOf = ({ allTenants }: SlackInboundOptions, tenantId?: string) =>
+  tenantId === undefined ? (allTenants === true ? { allTenants } : {}) : { tenantId };
+
 /**
  * The pause of this id, open or closed (a click on a closed card is told apart from a click on nothing), with its tenant
  * and its card's reference as `send` returned it: `app.listPauses` shows a masked one, which may equal no message.
@@ -16,7 +20,7 @@ export async function findByPauseId(
   const { items } = await findChannelPauses(app, {
     pauseId,
     channel: options.channelName,
-    ...(tenantId === undefined ? {} : { tenantId }),
+    ...scopeOf(options, tenantId),
   });
   return items.find((one) => one.pauseId === pauseId);
 }
@@ -33,6 +37,7 @@ export async function findByExternalRef(
   const { items } = await findChannelPauses(app, {
     externalRef,
     channel: options.channelName,
+    ...scopeOf(options),
   });
   const [pause, ...others] = items.filter(
     (one) => one.status === PauseStatus.Pending && one.externalRef === externalRef,

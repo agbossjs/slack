@@ -1,4 +1,5 @@
-export { SlackChannel, type SlackChannelOptions } from "./channel/slack-channel.js";
+export { SlackChannel } from "./channel/slack-channel.js";
+export type { SlackChannelOptions } from "./channel/slack-channel-options.js";
 export { refOf, refText } from "./channel/message-ref.js";
 export {
   SlackApiClient,

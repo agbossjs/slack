@@ -211,6 +211,23 @@ describe("pauseCard", () => {
   });
 });
 
+describe("the groups a card is for", () => {
+  const people = (view: Partial<Parameters<typeof pauseCard>[0]>): string =>
+    (
+      pauseCard({ title: "t", input: {}, ...view }, { pauseId: PAUSE, buttons: [] }).blocks[1] as {
+        text: { text: string };
+      }
+    ).text.text;
+
+  it("are named as Slack shows them, before the persons; an id of neither kind is left out", () => {
+    const assigneeGroups = ["C0ROOM", "G0ROOM", "S0GROUP", "finance", "C0ROOM>", "xS0GROUP"];
+    expect(people({ assigneeGroups, assignees: ["U0BOSS"] })).toBe(
+      "For: <#C0ROOM> <#G0ROOM> <!subteam^S0GROUP> <@U0BOSS>",
+    );
+    expect(people({ assigneeGroups: ["finance"] })).toBe(" ");
+  });
+});
+
 describe("message refs", () => {
   it("round-trips <channelId>:<messageTs>", () => {
     expect(refText({ channel: "C100", ts: "111.222" })).toBe("C100:111.222");

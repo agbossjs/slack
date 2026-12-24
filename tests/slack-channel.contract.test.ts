@@ -4,24 +4,17 @@ import {
   TransportDelivery,
   TransportUser,
   channelTransportContract,
+  type ChannelTransportContext,
   type ChannelTransportHarness,
   type TransportAnswer,
   type TransportChannel,
 } from "@agboss/core/testing/contracts";
-import type { VirtualClock } from "@agboss/core/testing";
 import { minutes } from "@agboss/core/units";
-import {
-  SlackChannel,
-  slackWebhookListener,
-  startSlackSocketMode,
-  type SlackPauseApp,
-} from "../src/index.js";
+import { SlackChannel, slackWebhookListener, startSlackSocketMode } from "../src/index.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeSockets, settle } from "./support/fake-socket.js";
 import { SIGNING_SECRET, clickPayload, formOf, signedRequest } from "./support/signed.js";
 
-/** The `@Channel` name the contract's pause is listed with. */
-const CONTRACT_CHANNEL_NAME = "refund-approval-channel";
 /** The pause a send of the contract replaces: its card is posted first, so this pod holds it. */
 const REPLACED_PAUSE = "fedcba9876543210fedcba9876543210";
 const CARD = { channel: "C100", ts: "111.222" };
@@ -38,10 +31,14 @@ const tsOf = (pauseId: string): string => (pauseId === REPLACED_PAUSE ? REPLACED
 
 const ASK = { input: { amount: 10 }, trail: [] };
 
-async function slackHarness(
-  app: SlackPauseApp,
-  clock: VirtualClock,
-): Promise<ChannelTransportHarness> {
+/** Told of an answer that may be recorded yet: the contract's `told()` is of answers refused, and this is none. */
+const NOT_RECORDED = "Your answer was not recorded. Please press the button again.";
+
+async function slackHarness({
+  app,
+  clock,
+  channel: channelName,
+}: ChannelTransportContext): Promise<ChannelTransportHarness> {
   const slack = new FakeSlack();
   const api = slack.api(clock);
   const podOf = (): TransportChannel => new SlackChannel({ api, channel: CARD.channel });
@@ -52,7 +49,8 @@ async function slackHarness(
   const sent = await channel.send({ ...ASK, pauseId: TRANSPORT_PAUSE });
   const listener = slackWebhookListener(app, {
     api,
-    channelName: CONTRACT_CHANNEL_NAME,
+    channelName,
+    allTenants: true,
     signingSecret: SIGNING_SECRET,
   });
   const answerPayload = (answer: TransportAnswer, nonce: string) => {
@@ -67,6 +65,20 @@ async function slackHarness(
     });
   };
   let nonce = 0;
+  /** One round of Socket Mode: Slack delivers the payload to a connection of its own. */
+  const deliver = async (payload: Record<string, unknown>): Promise<undefined> => {
+    const sockets = new FakeSockets();
+    const options = { api, sockets: sockets.factory, channelName, allTenants: true } as const;
+    const handle = startSlackSocketMode(app, options);
+    await settle();
+    sockets.opened[0]?.hello();
+    await settle();
+    sockets.opened[0]?.receive({ envelope_id: "env-1", type: "interactive", payload });
+    await handle.stop();
+    return undefined;
+  };
+  /** The payload Slack holds: it is delivered again. */
+  let held: Record<string, unknown> = {};
   return {
     channel,
     externalRef: String(Reflect.get(sent as object, "externalRef")),
@@ -79,27 +91,22 @@ async function slackHarness(
       const signed = signedRequest(body, stamp, "application/x-www-form-urlencoded");
       return { headers: signed.headers as Record<string, string>, body };
     },
-    handle: async (request) =>
-      (await listener.handle({ headers: request.headers, body: request.body })).status,
-    natFree: async (answer) => {
-      const sockets = new FakeSockets();
-      nonce += 1;
-      const handle = startSlackSocketMode(app, {
-        api,
-        sockets: sockets.factory,
-        channelName: CONTRACT_CHANNEL_NAME,
-      });
-      await settle();
-      sockets.opened[0]?.hello();
-      await settle();
-      sockets.opened[0]?.receive({
-        envelope_id: `env-${String(nonce)}`,
-        type: "interactive",
-        payload: answerPayload(answer, `n${String(nonce)}`),
-      });
-      await handle.stop();
-      return undefined;
+    handle: async ({ headers, body }) => {
+      const { status } = await listener.handle({ headers, body });
+      await listener.settled(); // its person was told
+      return status;
     },
+    natFree: (answer) => {
+      nonce += 1;
+      held = answerPayload(answer, `n${String(nonce)}`);
+      return deliver(held);
+    },
+    natFreeAgain: () => deliver(held),
+    told: () =>
+      slack
+        .callsTo("chat.postEphemeral")
+        .map((call) => String(call.body.text))
+        .filter((text) => text !== NOT_RECORDED),
     upstreamEdits: (pauseId) =>
       slack.callsTo("chat.update").filter((call) => call.body.ts === tsOf(pauseId)).length,
     isReplaced: (pauseId) =>
@@ -116,5 +123,5 @@ async function slackHarness(
 channelTransportContract({
   name: "Slack",
   replayWindow: minutes(5),
-  harness: ({ app, clock }) => slackHarness(app, clock),
+  harness: slackHarness,
 });

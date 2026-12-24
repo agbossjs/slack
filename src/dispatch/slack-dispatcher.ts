@@ -6,10 +6,18 @@ import { errorName } from "../support/logger.js";
 import { OnceLedger } from "../support/once-ledger.js";
 import type { SlackPauseApp } from "../support/pause-app.js";
 import type { SlackServices } from "../support/services.js";
-import { GONE, REFUSED, refusalOf, type Verdict } from "./answer-refusal.js";
+import {
+  failureText,
+  GONE,
+  REFUSED,
+  refusalOf,
+  UNCHECKED,
+  type Verdict,
+} from "./answer-refusal.js";
 import { DispatchOutcome, isSettled } from "./dispatch-outcome.js";
 import type { SlackInboundOptions } from "./dispatcher-options.js";
 import { reportInbound, type InboundOrigin } from "./inbound-origin.js";
+import { membershipOf } from "./membership.js";
 import { findByExternalRef, findByPauseId } from "./pause-lookup.js";
 import { cardOf, tellPerson, type Verified } from "./person-teller.js";
 import type { SlackInbound } from "./slack-inbound.js";
@@ -22,12 +30,6 @@ const unboundOf = (inbound: Verified): Verdict => ({
   outcome: DispatchOutcome.Forbidden,
   ...(inbound.kind === "action" ? { text: "This button is not valid." } : {}),
 });
-
-/** What a person is told of an answer that could not be recorded: Slack sends a reply again, never a click. */
-const FAILED_TEXT = {
-  action: "Your answer was not recorded. Please press the button again.",
-  reply: "Your answer is not recorded yet. If the card does not change soon, please send it again.",
-} as const;
 
 /**
  * Turns verified Slack payloads into `app.enqueueResume`, the one place both the webhook listener and Socket
@@ -90,7 +92,7 @@ export class SlackDispatcher {
       return outcome;
     } catch (error) {
       this.#services.logger.warn("slack.dispatch-failed", { error: errorName(error) });
-      const tell = (): Promise<void> => this.#tell(inbound, FAILED_TEXT[inbound.kind]);
+      const tell = (): Promise<void> => this.#tell(inbound, failureText(error, inbound.kind));
       // a reply whose thread is not known to hold a card may be any talk of the workspace
       const told = `${String(this.#recorded)} ${refText(cardOf(inbound))} ${inbound.actor.id}`;
       if (delivery.isOfCard) this.#track(this.#failed.run(told, tell, () => true));
@@ -138,10 +140,13 @@ export class SlackDispatcher {
     if (refused !== undefined || found === undefined) return refused ?? GONE;
     const request = this.#requestOf(inbound, found.pauseId);
     if (request === undefined) return IGNORED;
+    const { api } = this.#options;
+    const groups = found.assigneeGroups ?? [];
+    const { actor, isUnchecked } = await membershipOf(api, this.#services, inbound.actor, groups);
     try {
       await this.#app.enqueueResume(request, {
         tenantId: found.tenantId,
-        actor: inbound.actor,
+        actor,
         ...(traceContext === undefined ? {} : { traceContext }),
       });
       this.#recorded += 1;
@@ -149,7 +154,7 @@ export class SlackDispatcher {
     } catch (error) {
       const refusal = refusalOf(error);
       if (refusal === undefined) throw error;
-      return refusal;
+      return isUnchecked && refusal.outcome === DispatchOutcome.Forbidden ? UNCHECKED : refusal;
     }
   }
 

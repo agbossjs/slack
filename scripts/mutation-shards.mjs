@@ -10,6 +10,8 @@ const MOUNT = "tests/slack-mount.test.ts";
 const SOCKET = "tests/slack-socket-mode.test.ts";
 const CONTRACT = "tests/slack-channel.contract.test.ts";
 const REPORT = "tests/slack-inbound-report.test.ts";
+const GROUPS = "tests/slack-groups.test.ts";
+const NOT_NOW = "tests/slack-not-now.test.ts";
 
 export const SHARDS = {
   // request signing and the replay window
@@ -35,6 +37,8 @@ export const SHARDS = {
       SOCKET,
       CONTRACT,
       REPORT,
+      GROUPS,
+      NOT_NOW,
       "tests/slack-inbound.test.ts",
       "tests/slack-typed-text.test.ts",
       "tests/slack-text.test.ts",
@@ -46,7 +50,7 @@ export const SHARDS = {
   socket: {
     timeoutMS: 15_000,
     mutate: ["src/socket/*.ts"],
-    tests: [SOCKET, ANSWERS, CONTRACT, REPORT],
+    tests: [SOCKET, ANSWERS, CONTRACT, REPORT, NOT_NOW],
   },
   // the card, the Web API client and the notices' once-per-delivery edits
   channel: {
@@ -63,6 +67,7 @@ export const SHARDS = {
       "tests/slack-api.test.ts",
       "tests/slack-card.test.ts",
       "tests/slack-card-fields.test.ts",
+      GROUPS,
       CONTRACT,
     ],
   },

@@ -1,6 +1,7 @@
 import { missingInputFacts, missingInputOf } from "./missing-input.js";
 import { clip, clipMrkdwn } from "./mrkdwn.js";
 import { asObject } from "../support/json.js";
+import { isConversationId, isUserGroupId, isUserId } from "./slack-id.js";
 import type { SlackBlock } from "./slack-block.js";
 import type { SlackButton } from "./slack-button.js";
 
@@ -9,6 +10,7 @@ export interface CardContext {
   readonly input: unknown;
   readonly toolCall?: { readonly tool: string; readonly summary?: string };
   readonly assignees?: readonly string[];
+  readonly assigneeGroups?: readonly string[];
 }
 
 /** A card's context and its title. */
@@ -29,7 +31,6 @@ const MAX_HINT = 900;
 const MAX_PEOPLE = 20;
 /** Slack takes 3000 characters in a section. */
 const MAX_SECTION = 2900;
-const USER_ID = /^[UW][A-Z0-9]{2,20}$/;
 
 const valueText = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
@@ -68,10 +69,19 @@ function toolLine(toolCall: CardContext["toolCall"]): string[] {
   return [clipMrkdwn(`Tool: ${toolCall.tool}${summary}`, MAX_VALUE)];
 }
 
-function peopleLine(assignees: readonly string[] = []): string[] {
-  const people = assignees.filter((one) => USER_ID.test(one));
+/** A group as Slack shows it by name; one that is no channel and no user group has none. */
+function groupMention(id: string): string[] {
+  if (isConversationId(id)) return [`<#${id}>`];
+  return isUserGroupId(id) ? [`<!subteam^${id}>`] : [];
+}
+
+function peopleLine({ assignees = [], assigneeGroups = [] }: CardContext): string[] {
+  const people = [
+    ...assigneeGroups.flatMap(groupMention),
+    ...assignees.filter(isUserId).map((id) => `<@${id}>`),
+  ];
   if (people.length === 0) return [];
-  const named = people.slice(0, MAX_PEOPLE).map((id) => `<@${id}>`);
+  const named = people.slice(0, MAX_PEOPLE);
   const others = people.length - named.length;
   return [`For: ${named.join(" ")}${others === 0 ? "" : ` and ${String(others)} more`}`];
 }
@@ -79,7 +89,7 @@ function peopleLine(assignees: readonly string[] = []): string[] {
 function bodyOf(view: CardView, hint: string | undefined): string {
   const head = toolLine(view.toolCall);
   const tail = hint === undefined ? [] : [clipMrkdwn(hint, MAX_HINT)];
-  tail.push(...peopleLine(view.assignees));
+  tail.push(...peopleLine(view));
   const around = [...head, hiddenLine(Number.MAX_SAFE_INTEGER), ...tail].join("\n").length + 1;
   const fields = fitted(fieldLines(view.input), MAX_SECTION - around);
   return [...head, ...fields, ...tail].join("\n") || " ";

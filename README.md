@@ -33,7 +33,7 @@ npm install @agboss/core @agboss/slack
 
 The Slack app needs a bot token and a way to deliver clicks. Pick the HTTPS webhook or Socket Mode; one application can run both, because the core records a single answer per pause.
 
-- **Bot token:** `xoxb-…` with the scope `chat:write`, for the card and its edits.
+- **Bot token:** `xoxb-…` with the scope `chat:write`, for the card and its edits; for pauses of a group also `channels:read`, `groups:read` or `usergroups:read`.
 - **Interactivity:** switch it on so that button clicks are sent to you.
 - **Threaded replies:** subscribe to `message.channels` and `message.groups` (the Events API) to take a reply in a card's thread as a free-text answer.
 - **Webhook:** set the request URL to your route and keep the app's signing secret.
@@ -155,13 +155,52 @@ export async function listenOverSocketMode(app: SlackPauseApp, api: SlackApiClie
 
 A click answers one pause and nothing else. The listener finds the pause by the id the button carries, then requires that the button is one the card offered and the pause was asked through the channel named by `channelName` (when set). It also requires that the pause's `externalRef` equals the message the click came from. The decision is the button's own, set on the server; no request can supply one.
 
-- **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, always the person Slack verified. When the pause names assignees, only one of them may answer it (the core compares `actor.id`, so assign Slack user ids, not a group's name), unless the target's `permitAnswer` decides otherwise. `allowedTeamIds` limits it to workspaces, and an envelope team that differs from the user's team is refused.
+- **Who answers:** the actor is `{ id: user.id, orgId: team.id }`, always the person Slack verified. When the pause names assignees, only one of them may answer it, unless the target's `permitAnswer` decides otherwise. A plain text in `assign` is a person, by their Slack user id; a channel or a user group is `{ group }` (see below). `allowedTeamIds` limits the listener to workspaces, and an envelope team that differs from the user's team is refused.
 - **Which pause:** the one whose card is exactly the message that was clicked or replied to, found with the core's `findChannelPauses`. Give the listener the application that `createApp` returned, not an object that wraps it: the lookup works on the instance. `app.listPauses` masks a card's reference by the application's PII policies, and a message's `ts` reads like a phone number.
 - **Retries:** a Slack retry (`X-Slack-Retry-Num`) or a redelivered envelope is applied once; two listeners racing for one pause are settled by the core, and the second sees it closed.
 - **Only what the person typed is a reply:** quotes, code blocks and the mention of the bot the message opens with are left out, because the card itself shows a line that would answer it, and the content of a forwarded message is never read. When nothing is left there is no answer, so write a value as plain text, not in a code block.
-- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is already answered or closed, it is on hold, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. A click that could not be recorded asks them to press again. A message that cannot be sent is logged as `slack.tell-failed`.
+- **What the person is told:** an answer that is not taken is explained in a message only that person sees (`chat.postEphemeral`, scope `chat:write`): the request is already answered or closed, it is on hold, they may not answer it, the reply cannot be read (with what the pause waits for, when the core knows it), or the pause does not take that answer. A click that could not be recorded asks them to press again. An answer this instance cannot take now, while another one may (during a rolling deployment the pause's channel may be another build's), gets words of its own and a 500, never a 200. A message that cannot be sent is logged as `slack.tell-failed`.
 - **Slow answers:** an answer not recorded within 2.5 seconds (`ackWithin`) gets a 503, never a 200, and finishes in the listener's in-flight set.
 - **Logs:** no token, signing secret, request body or message text is logged.
+
+## How do I assign a pause to a Slack channel or a user group?
+
+Return `{ group: "<id>" }` from the target's `assign`: a channel's id (`C…`, `G…`) or a user group's (`S…`), never its name. Everybody in it may answer, and the card names it.
+
+```ts
+import { ExternalTask, PauseRespondent, type PauseAssignee } from "@agboss/core";
+import { Bool, Text } from "@agboss/core/dto";
+import { hours } from "@agboss/core/units";
+
+class PayoutDto {
+  @Text({ prompt: "the payout id" })
+  payoutId!: string;
+}
+
+class PayoutDecisionDto {
+  @Bool({ prompt: "whether the payout is made" })
+  approved!: boolean;
+}
+
+@ExternalTask({
+  name: "payout-external-task",
+  description: "Finance approves a payout",
+  input: PayoutDto,
+  output: PayoutDecisionDto,
+  respondent: PauseRespondent.Delegate,
+  timeout: hours(24),
+})
+export class PayoutTask {
+  assign(): readonly PauseAssignee[] {
+    return [{ group: "S0123456789" }, "U0123456789"]; // a user group, and one person
+  }
+}
+```
+
+- **When it is checked:** at the time of the answer, with `conversations.members` or `usergroups.users.list`; nothing is remembered between two answers. The bot needs `channels:read` (`groups:read` for a private channel it is in) or `usergroups:read`. Slack is asked only when the pause names a group.
+- **When Slack does not confirm it:** a lookup that fails, is rate limited, lacks the scope or takes more than 2 seconds is no membership. Nothing is recorded, the person is told that it could not be checked, and the log has `slack.membership-unchecked` with Slack's error code (`missing_scope`). A person the pause names themselves may answer all the same.
+- **One workspace:** `teamId` of `SlackChannel` is the one workspace whose people may answer. The core refuses anybody else, and a pause whose assignees name another `orgId` fails at the ask. Without it an assignee's `orgId` is compared with the workspace the payload names.
+- **Many tenants:** in an application with a `tenantContext`, give the listener `allTenants: true`; the pause found says whose it is. `resolveTenantId` may name the tenant of a clicked card instead. With neither, the core refuses the lookup, and every answer fails with a 500.
 
 ## How does @agboss/slack keep a card true?
 
@@ -170,7 +209,7 @@ A click answers one pause and nothing else. The listener finds the pause by the 
 - **What it shows:** the first 10 fields of the pause's input, one line each, a value cut at 300 characters. A card that leaves fields out says how many ("and 2 more fields not shown"). Text of the input is escaped, so it cannot mention a person or a channel.
 - **A missing input:** the ask of the core's `HoldMissingInputTask` has one line per missing field, with what it means, and says what to write in the thread (the core's own `expectedReply`: a plain value, or a JSON object of the missing fields). It has no Approve / Reject, because it needs a value. The core reads such a reply without a model.
 - **Titles and buttons:** `title` and `buttons` options change the card's title and its answers; an `@ExternalTask` lists its own `buttons`, which are passed to the channel and to both listeners.
-- **Where it posts:** `channel` is a Slack channel or user id, or a function of the ask's `assignees`.
+- **Where it posts:** `channel` is a Slack channel or user id, or a function of whom the pause is for (`assignees`, `assigneeGroups`, `assigneeOrgId`).
 
 ## Which clock and logger does @agboss/slack use?
 
@@ -197,6 +236,7 @@ A `traceparent` (and `tracestate`) header on a webhook request is handed to `app
 - **Repeated sends:** Slack has no idempotency key for `chat.postMessage`, so a send the core repeats after a crash may post a second card. Within one process the card is sent once per pause.
 - **Memory:** the dedupe memory of notices and payloads, and of the cards this pod sent, is per process and bounded (`memory`, default 2048). Across processes the edits are idempotent and the answer is single by the core.
 - **Socket Mode:** an envelope is acknowledged once its answer is recorded or can never be. One whose answer fails for a transient reason is not acknowledged and is logged (`slack.dispatch-failed`), so Slack may deliver it again.
+- **When Slack's repeats are used up:** Slack repeats a message event a few times and a click never. An answer that still could not be recorded is then dropped by Slack, and this package keeps no copy: the pause stays open, its card can still be answered, and the person was told at the first failure to answer again.
 - **Rate limits:** `SlackApiClient` waits out a 429's `Retry-After` (at most 60 seconds) on the runtime clock and retries up to `maxRateLimitRetries` times (default 3).
 - **Time limit:** a Web API request that Slack does not answer within 30 seconds (`timeout`) fails with the code `timeout`. A `chat.postMessage` may have landed all the same, so the core's repeated send may post a second card.
 
