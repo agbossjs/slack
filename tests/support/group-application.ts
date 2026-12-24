@@ -144,10 +144,9 @@ export async function askReview(
   assignees: readonly PauseAssignee[] | undefined,
 ): Promise<string> {
   review.assignees = assignees;
-  const run = await app.execute(
-    ReviewStart as never,
-    { orderId: "o-1" } as never,
-    { threadId: "review-1", tenant: { tenantId: "acme" } } as never,
-  );
+  const run = await app.execute(ReviewStart as never, { orderId: "o-1" } as never, {
+    threadId: "review-1",
+    tenant: { tenantId: "acme" },
+  });
   return run.status;
 }
