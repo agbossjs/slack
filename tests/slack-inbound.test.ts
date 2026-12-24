@@ -83,10 +83,15 @@ describe("reading a block action", () => {
   });
 
   it("ignores other payload types, even one that carries a message event", () => {
-    const message = (replyEvent("x") as { event: unknown }).event;
-    expect(inboundOf({ type: "view_submission", event: message, team_id: "T1" }).kind).toBe(
-      "ignore",
-    );
+    const message = (replyEvent("x", { user_team: "T1" }) as { event: unknown }).event;
+    expect(
+      inboundOf({
+        type: "view_submission",
+        event: message,
+        team_id: "T1",
+        is_ext_shared_channel: false,
+      }).kind,
+    ).toBe("ignore");
     expect(inboundOf({ type: "view_submission" }).kind).toBe("ignore");
     expect(inboundOf({}).kind).toBe("ignore");
   });

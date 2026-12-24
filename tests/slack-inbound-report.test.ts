@@ -1,4 +1,4 @@
-import { PauseClosedReason, PauseError } from "@agboss/core";
+import { ExecutionError, PauseClosedReason, PauseError } from "@agboss/core";
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { seconds } from "@agboss/core/units";
@@ -149,6 +149,22 @@ describe("the inbound metric (#1612) of the webhook: one report per request", ()
     build({ signingSecret: () => Promise.reject(new Error("vault down")) });
     expect((await listener.handle(click())).status).toBe(500);
     expect(outcomes()).toStrictEqual(["failed", "accepted", "failed"]);
+  });
+
+  it("failed for an unconfirmed answer on Slack's last retry, and unauthorized vs ignored for a reply off channel", async () => {
+    app.failures = [new ExecutionError.IncompatibleResume({ message: "other build" } as never)];
+    const last = signedRequest(JSON.stringify(replyEvent("yes")), epoch(), undefined, {
+      "X-Slack-Retry-Num": "3",
+    });
+    expect((await listener.handle(last)).status).toBe(200);
+    const missing = { ...replyEvent("yes", { thread_ts: "5.5" }), event_id: "E-missing" };
+    expect((await listener.handle(json(missing))).status).toBe(200);
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.findPauses = () => Promise.resolve({ items: [{ ...pause, channel: "other-channel" }] });
+    const other = { ...replyEvent("yes"), event_id: "E-other" };
+    expect((await listener.handle(json(other))).status).toBe(200);
+    expect(outcomes()).toStrictEqual(["failed", "ignored", "unauthorized"]);
   });
 
   it("measures from the request's arrival until the answer settled, even past the budget; settled() waits for the report", async () => {

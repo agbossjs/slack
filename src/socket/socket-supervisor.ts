@@ -67,6 +67,7 @@ export class SocketSupervisor implements ConnectionHandlers {
         if (outcome !== DispatchOutcome.Failed) connection.ack(envelope.id);
       });
     this.#answering.add(answering);
+    // Stryker disable next-line ArrowFunction: only bounds memory in #answering; stop() awaits Promise.allSettled on already-settled promises
     void answering.finally(() => this.#answering.delete(answering));
   }
 

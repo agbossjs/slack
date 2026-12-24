@@ -388,3 +388,50 @@ describe("SlackApiClient time limit", () => {
     expect(signals.map((one) => one.aborted)).toStrictEqual([true]);
   });
 });
+
+describe("SlackApiClient membership reads", () => {
+  it("returns false when response_metadata is absent and sends a form content type", async () => {
+    const seen: (RequestInit | undefined)[] = [];
+    const spyFetch: typeof fetch = (_input, init) => {
+      seen.push(init);
+      return Promise.resolve(Response.json({ ok: true, members: ["U0BOB"] }));
+    };
+    const api = new SlackApiClient({ botToken: "t", clock: clock(), fetch: spyFetch });
+    const found = await api.isInConversation("C0ROOM", "U0ANN", new AbortController().signal);
+    expect(found).toBe(false);
+    expect(new Headers(seen[0]?.headers).get("content-type")).toBe(
+      "application/x-www-form-urlencoded; charset=utf-8",
+    );
+  });
+
+  it("rejects with invalid_response when Slack omits the member list", async () => {
+    const spyFetch: typeof fetch = () => Promise.resolve(Response.json({ ok: true }));
+    const api = new SlackApiClient({ botToken: "t", clock: clock(), fetch: spyFetch });
+    await expect(
+      api.isInConversation("C0ROOM", "U0ANN", new AbortController().signal),
+    ).rejects.toMatchObject({ method: "conversations.members", code: "invalid_response" });
+    await expect(
+      api.isInUserGroup("S0TEAM", "U0ANN", new AbortController().signal),
+    ).rejects.toMatchObject({ method: "usergroups.users.list", code: "invalid_response" });
+  });
+
+  it("aborts the request when the caller's signal aborts", async () => {
+    let seen: AbortSignal | null | undefined;
+    const spyFetch: typeof fetch = (_input, init) => {
+      seen = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new Error("aborted"));
+        });
+      });
+    };
+    const api = new SlackApiClient({ botToken: "t", clock: clock(), fetch: spyFetch });
+    const controller = new AbortController();
+    const pending = api.isInConversation("C0ROOM", "U0ANN", controller.signal);
+    await settle();
+    expect(seen?.aborted).toBe(false);
+    controller.abort();
+    await expect(pending).rejects.toThrow("aborted");
+    expect(seen?.aborted).toBe(true);
+  });
+});

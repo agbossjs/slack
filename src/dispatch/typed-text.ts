@@ -61,6 +61,7 @@ function splitText(text: string): Split {
 }
 
 function withoutMention(text: string, botIds: readonly string[]): string {
+  // Stryker disable next-line ArrayDeclaration: id stays undefined, so no mention is stripped
   const [mention, id] = /^<@([A-Z0-9]+)(?:\|[^>]*)?>[,:]?\s*/u.exec(text) ?? [];
   if (mention === undefined || id === undefined || !botIds.includes(id)) return text;
   return text.slice(mention.length);

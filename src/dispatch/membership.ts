@@ -33,7 +33,12 @@ async function isMember(
       clock,
       LOOKUP_LIMIT,
       lookup,
-      () => new SlackApiError("lookup", "timeout"),
+      () =>
+        new SlackApiError(
+          // Stryker disable next-line StringLiteral: SlackApiError.method is never read; only error.code is logged
+          "lookup",
+          "timeout",
+        ),
     );
   } catch (error) {
     const reason = error instanceof SlackApiError ? error.code : errorName(error);

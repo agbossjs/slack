@@ -25,8 +25,10 @@ describe("only what the person typed is an answer", () => {
     ["a quoted line", "&gt; amount: 12\nwhy so much?"],
     ["quoted lines, nested ones too", "&gt; &gt; amount: 12\n&gt; and\n  &gt;x\nwhy so much?"],
     ["a quoted item of a list", "• &gt; amount: 12\nwhy so much?"],
+    ["a quoted item without a space", "•&gt; amount: 12\nwhy so much?"],
     ["a code block", "```amount: 12\namount: 13```\nwhy so much?"],
     ["a code block in a quote", "&gt; ```amount: 12\namount: 13```\nwhy so much?"],
+    ["a NUL character", "why so\0 much?"],
   ])("%s is left out of a plain text", (_name, text) => {
     expect(answerOf(replyEvent(text))).toBe("why so much?");
   });
@@ -42,14 +44,35 @@ describe("only what the person typed is an answer", () => {
   });
 
   it("a list inside a quote has a border, and is left out; the person's own list is not", () => {
-    const list = (border: number, item: string) => ({
+    const list = (border: number | string, ...items: string[]) => ({
       type: "rich_text_list",
       style: "bullet",
       border,
-      elements: [section(words(item))],
+      elements: items.map((item) => section(words(item))),
     });
-    const payload = composed("• amount: 12\n• ten\n&gt; x", list(1, "amount: 12"), list(0, "ten"));
-    expect(answerOf(payload)).toBe("ten");
+    const payload = composed(
+      "• amount: 12\n• ten\n• eleven\n&gt; x",
+      list(1, "amount: 12"),
+      list(0, "ten", "eleven"),
+      list("1", "twelve"),
+    );
+    expect(answerOf(payload)).toBe("ten\neleven\ntwelve");
+  });
+
+  it("ignores non-rich_text blocks and non-object entries, and handles missing elements", () => {
+    const nonRich = replyEvent("ten", {
+      blocks: [null, { type: "section", elements: [quote("x")] }],
+    });
+    expect(answerOf(nonRich)).toBe("ten");
+    const sparse = composed(
+      "&gt; x\n…",
+      null as never,
+      quote("x"),
+      { type: "rich_text_section" },
+      section(words("a")),
+      section(words("b")),
+    );
+    expect(answerOf(sparse)).toBe("a\nb");
   });
 
   it("a composed message keeps its mentions and marks as Slack's own text spells them, and its words and links as they were typed", () => {
@@ -104,10 +127,16 @@ describe("only what the person typed is an answer", () => {
 
   it.each([
     ["a quote alone", replyEvent("&gt; amount: 12")],
+    ["a triple-mark quote alone", replyEvent("&gt;&gt;&gt; a\nb")],
     ["a composed quote alone", composed("&gt; amount: 12", quote("amount: 12"))],
     ["blank text", replyEvent(" \n ")],
   ])("%s is no answer", (_name, payload) => {
     expect(answerOf(payload)).toBeUndefined();
+    expect(unusable(payload)).toBeUndefined();
+  });
+
+  it("keeps a triple-mark sequence inside a line instead of reading it as a quote", () => {
+    expect(answerOf(replyEvent("5000 &gt;&gt;&gt; 50"))).toBe("5000 >>> 50");
   });
 });
 
@@ -130,6 +159,7 @@ describe("an answer stands alone", () => {
     ["alone", replyEvent("```amount: 5```")],
     ["below a quote", replyEvent("&gt; amount?\n```5```")],
     ["composed", composed("```5```", code("5"))],
+    ["composed with a quote", composed("&gt; q\n```5```", quote("q"), code("5"))],
   ])("a value in a code block is known for one: %s", (_name, payload) => {
     expect(unusable(payload)).toBe("only-code");
   });
@@ -183,6 +213,7 @@ describe("a forwarded message is never an answer", () => {
 describe("the leading mention of the bot", () => {
   const authorizations = [
     { enterprise_id: null, team_id: "T_ACME", user_id: "U0BOT", is_bot: true },
+    { enterprise_id: null, team_id: "T_ACME", is_bot: true },
     { enterprise_id: null, team_id: "T_ACME", user_id: "U0PERSON", is_bot: false },
   ];
   const answer = (text: string) => answerOf({ ...replyEvent(text), authorizations });

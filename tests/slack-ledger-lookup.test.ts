@@ -3,7 +3,11 @@ import type { ChannelPause, ChannelPauseQuery } from "@agboss/core/channel-trans
 import { VirtualClock } from "@agboss/core/testing";
 import { describe, expect, it } from "vitest";
 import { DispatchOutcome, isSettled } from "../src/dispatch/dispatch-outcome.js";
-import { findByExternalRef, findByPauseId } from "../src/dispatch/pause-lookup.js";
+import {
+  findByExternalRef,
+  findByPauseId,
+  TenantNotResolvedError,
+} from "../src/dispatch/pause-lookup.js";
 import { OnceLedger } from "../src/support/once-ledger.js";
 import { FakeSlack } from "./support/fake-slack.js";
 import { FakeApp, PAUSE, OTHER_PAUSE, TENANT } from "./support/fake-app.js";
@@ -129,7 +133,13 @@ describe("findByExternalRef", () => {
     expect(
       await findByExternalRef(finding([{ externalRef: "C1:9.9" }]).app, { api, channelName }, REF),
     ).toBeUndefined();
-    expect(await findByExternalRef(finding([]).app, { api, channelName }, REF)).toBeUndefined();
+    expect(
+      await findByExternalRef(
+        finding([]).app,
+        { api, channelName, resolveTenantId: () => TENANT },
+        REF,
+      ),
+    ).toBeUndefined();
   });
 
   it("finds nothing when more than one open pause claims the message", async () => {
@@ -146,5 +156,26 @@ describe("findByExternalRef", () => {
       { pauseId: PAUSE, externalRef: REF },
     ]);
     expect((await findByExternalRef(mixed.app, { api, channelName }, REF))?.pauseId).toBe(PAUSE);
+  });
+
+  it("wraps resolveTenantId failures with message and cause", async () => {
+    const { app } = finding([{ pauseId: PAUSE, externalRef: REF }]);
+    const boom = new Error("lookup down");
+    let caught: unknown;
+    try {
+      await findByExternalRef(
+        app,
+        { api, channelName, resolveTenantId: () => Promise.reject(boom) },
+        REF,
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(TenantNotResolvedError);
+    expect(caught).toMatchObject({
+      name: "TenantNotResolvedError",
+      message: "resolveTenantId failed",
+      cause: boom,
+    });
   });
 });

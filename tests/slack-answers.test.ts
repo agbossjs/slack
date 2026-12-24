@@ -1,11 +1,13 @@
 import {
   ConfigError,
   ExecutionError,
+  LimitError,
   PauseClosedReason,
   PauseError,
   PauseStatus,
   ValidationError,
 } from "@agboss/core";
+import { usd } from "@agboss/core/units";
 import { VirtualClock } from "@agboss/core/testing";
 import { FakeTransportApp } from "@agboss/core/testing/contracts";
 import { seconds } from "@agboss/core/units";
@@ -121,6 +123,18 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
       new ExecutionError.Held({ message: "x" }),
       "This request is on hold. Please answer again later.",
     ],
+    [
+      "LimitReached",
+      new LimitError.Steps({
+        message: "x",
+        path: ["wf"],
+        spentUsd: usd(0),
+        limit: 1,
+        actual: 2,
+        workflow: "wf",
+      }),
+      "Your answer was not recorded: this run has reached one of its limits.",
+    ],
   ])("%s: 200 for a click and for a reply", async (_name, error, text) => {
     app.failures = [error, error];
     expect([await status(click()), await status(reply())]).toStrictEqual([200, 200]);
@@ -170,6 +184,18 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     expect(app.recorded).toStrictEqual([]);
   });
 
+  it("an expired card is told of once for a person, however often they click", async () => {
+    app.failures = [
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Expired }),
+      new PauseError.Closed({ ...closed, reason: PauseClosedReason.Expired }),
+    ];
+    await listener.handle(click({ triggerId: "e1" }));
+    await listener.handle(click({ triggerId: "e2" }));
+    expect((await told()).map((one) => [one.user, one.text])).toStrictEqual([
+      ["U_APPROVER", CLOSED],
+    ]);
+  });
+
   it("a reply whose tenant could not be resolved is told that it may still count, and its retry is taken", async () => {
     let isDown = true;
     build({ resolveTenantId: () => (isDown ? Promise.reject(new Error("down")) : TENANT) });
@@ -178,6 +204,7 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     expect((await told()).map((one) => one.text)).toStrictEqual([
       expect.stringContaining("it may still count"),
     ]);
+    expect(logged).toStrictEqual(['slack.dispatch-failed {"error":"TenantNotResolvedError"}']);
     isDown = false;
     expect(await status(request)).toBe(200);
     expect(app.recorded).toHaveLength(1);
@@ -191,6 +218,15 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
       "This button is not valid.",
       GONE,
     ]);
+    expect(app.seen).toStrictEqual([]);
+  });
+
+  it("a reply matching a pause of another channel from a careless lookup is ignored silently", async () => {
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.findPauses = () => Promise.resolve({ items: [{ ...pause, channel: "other-channel" }] });
+    expect(await status(reply())).toBe(200);
+    expect(await told()).toStrictEqual([]);
     expect(app.seen).toStrictEqual([]);
   });
 
@@ -211,6 +247,97 @@ describe("a refusal that no retry can mend is acknowledged, and the person alone
     await listener.settled();
     expect(logged).toStrictEqual(['slack.tell-failed {"error":"SlackApiError"}']);
   });
+});
+
+describe("group membership checks and failures", () => {
+  it("logs the failure code when Slack cannot be checked and keeps non-refusal errors as 500", async () => {
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.pauses[0] = { ...pause, assigneeGroups: ["C0ROOM"] };
+    slack.scripted.set("conversations.members", [
+      { status: 200, body: { ok: false, error: "missing_scope" } },
+    ]);
+    app.failures = [new Error("store down")];
+    expect(await status(click())).toBe(500);
+    expect(logged).toStrictEqual([
+      'slack.membership-unchecked {"reason":"missing_scope"}',
+      'slack.dispatch-failed {"error":"Error"}',
+    ]);
+  });
+
+  it("logs timeout when a membership lookup exceeds its deadline", async () => {
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.pauses[0] = { ...pause, assigneeGroups: ["C0ROOM"] };
+    slack.gates.set("conversations.members", new Promise<void>(() => undefined));
+    app.failures = [new PauseError.PermissionDenied({ message: "x" })];
+    const pending = status(click());
+    await settle();
+    await clock.advance(seconds(2));
+    expect(await pending).toBe(200);
+    expect(logged).toStrictEqual(['slack.membership-unchecked {"reason":"timeout"}']);
+  });
+
+  it("reports a normal refusal when one group confirms membership even if another cannot be checked", async () => {
+    const [pause] = app.pauses;
+    if (pause === undefined) throw new Error("the application has a pause");
+    app.pauses[0] = { ...pause, assigneeGroups: ["C0ROOM", "S0TEAM"] };
+    slack.members.set("S0TEAM", ["U_APPROVER"]);
+    slack.scripted.set("conversations.members", [
+      { status: 200, body: { ok: false, error: "missing_scope" } },
+    ]);
+    app.failures = [new PauseError.PermissionDenied({ message: "x" })];
+    expect(await status(click())).toBe(200);
+    expect((await told()).map((one) => one.text)).toStrictEqual([REFUSED]);
+  });
+
+  it("skips Slack lookups and keeps the original actor when a pause names no groups", async () => {
+    expect(await status(click())).toBe(200);
+    expect(slack.callsTo("conversations.members")).toStrictEqual([]);
+    expect(slack.callsTo("usergroups.users.list")).toStrictEqual([]);
+    const actor = app.seen[0]?.options?.actor;
+    expect(actor).toStrictEqual({ id: "U_APPROVER", orgId: "T_ACME" });
+    expect(Object.isFrozen(actor)).toBe(false);
+  });
+});
+
+describe("action and reply verdicts across pause presence and team access", () => {
+  it.each([
+    ["action", true, true, true, []],
+    ["action", true, false, false, [REFUSED]],
+    ["action", false, true, false, [GONE]],
+    ["action", false, false, false, [REFUSED]],
+    ["reply", true, true, true, []],
+    ["reply", true, false, false, [REFUSED]],
+    ["reply", false, true, false, []],
+    ["reply", false, false, false, []],
+  ] as const)(
+    "%s with found=%s and teamAllowed=%s -> recorded=%s",
+    async (kind, hasPause, isAllowed, isRecorded, messages) => {
+      if (!hasPause) app.pauses.length = 0;
+      build({ allowedTeamIds: [isAllowed ? "T_ACME" : "T_OTHER"] });
+      const request = kind === "action" ? click() : reply();
+      expect(await status(request)).toBe(200);
+      expect(app.recorded).toHaveLength(isRecorded ? 1 : 0);
+      expect((await told()).map((one) => one.text)).toStrictEqual(messages);
+    },
+  );
+
+  it.each([
+    ["reply", []],
+    ["action", [REFUSED]],
+  ] as const)(
+    "an unbound %s from a refused team matches the pre-refactor verdict",
+    async (kind, messages) => {
+      const [pause] = app.pauses;
+      if (pause === undefined) throw new Error("the application has a pause");
+      app.findPauses = () => Promise.resolve({ items: [{ ...pause, channel: "other-channel" }] });
+      build({ allowedTeamIds: ["T_OTHER"] });
+      expect(await status(kind === "action" ? click() : reply())).toBe(200);
+      expect(app.recorded).toHaveLength(0);
+      expect((await told()).map((one) => one.text)).toStrictEqual(messages);
+    },
+  );
 });
 
 describe("an acknowledgement means the answer is recorded", () => {
