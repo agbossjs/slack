@@ -1,7 +1,7 @@
 const ID = "[A-Z0-9]{2,20}$";
-const USER = new RegExp(`^[UW]${ID}`, "u");
-const CONVERSATION = new RegExp(`^[CG]${ID}`, "u");
-const USER_GROUP = new RegExp(`^S${ID}`, "u");
+const USER = new RegExp(`^[UW]${ID}`);
+const CONVERSATION = new RegExp(`^[CG]${ID}`);
+const USER_GROUP = new RegExp(`^S${ID}`);
 
 /** A person's id (`U…`, `W…`). */
 export const isUserId = (id: string): boolean => USER.test(id);
