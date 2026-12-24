@@ -88,8 +88,9 @@ describe("an answer another instance may take", () => {
   it("Slack's last repeat ends it, however soon it came: a 200, an error in the log, and the second text", async () => {
     app.failures = Array.from({ length: 4 }, otherBuilds);
     const { reply } = listening();
-    for (const retry of [{}, { "X-Slack-Retry-Num": "1" }, { "X-Slack-Retry-Num": "2" }])
-      expect(await reply("E1", retry)).toBe(500);
+    expect(await reply("E1")).toBe(500);
+    for (const retry of ["1", "2"])
+      expect(await reply("E1", { "X-Slack-Retry-Num": retry })).toBe(500);
     expect(await reply("E1", { "X-Slack-Retry-Num": "3" })).toBe(200);
     expect(app.recorded).toStrictEqual([]);
     expect(told()).toStrictEqual([NOT_NOW, UNCONFIRMED]);

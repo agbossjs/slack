@@ -38,7 +38,7 @@ let clock: VirtualClock;
 let app: FakeApp;
 let listener: SlackWebhookListener;
 
-const SILENT = { warn: () => undefined, debug: () => undefined };
+const SILENT = { warn: () => undefined, error: () => undefined, debug: () => undefined };
 const epoch = (): number => Math.floor(clock.now().getTime() / 1000);
 const click = (options?: ClickOptions) =>
   signedRequest(formOf(clickPayload(options)), epoch(), "application/x-www-form-urlencoded");

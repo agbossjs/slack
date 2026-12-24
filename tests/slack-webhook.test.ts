@@ -35,6 +35,7 @@ const click = (options?: ClickOptions, extra: Record<string, string> = {}) =>
 function build(extra: Partial<Parameters<typeof slackWebhookListener>[1]> = {}): void {
   const logger: SlackLogger = {
     warn: (code, facts) => logged.push(`${code} ${JSON.stringify(facts ?? {})}`),
+    error: () => undefined,
     debug: () => undefined,
   };
   listener = slackWebhookListener(app, {
