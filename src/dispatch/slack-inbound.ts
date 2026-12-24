@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PauseActor } from "@agboss/core";
 import type { SlackMessageRef } from "../client/slack-api.js";
 import { asObject, textOf, type JsonObject } from "../support/json.js";
+import { botIdsOf, typedTextOf } from "./typed-text.js";
 
 /** Who acted, as Slack names them: always with a team. */
 export interface SlackActor extends PauseActor {
@@ -100,8 +101,11 @@ const isPersonsMessage = (event: JsonObject): boolean =>
   (event.subtype === undefined || event.subtype === "thread_broadcast") &&
   event.bot_id === undefined;
 
-/** A message event that is a person's reply inside a thread; `undefined` for anything else. */
-function threadedReplyOf(event: JsonObject):
+/** A message event that is a person's typed reply inside a thread; `undefined` for anything else. */
+function threadedReplyOf(
+  event: JsonObject,
+  botIds: readonly string[],
+):
   | {
       thread: SlackMessageRef;
       text: string;
@@ -112,7 +116,7 @@ function threadedReplyOf(event: JsonObject):
   if (!isPersonsMessage(event)) return undefined;
   const ts = textOf(event.thread_ts);
   const channel = textOf(event.channel);
-  const text = textOf(event.text);
+  const text = typedTextOf(event, botIds);
   const userId = textOf(event.user);
   if (ts === undefined || channel === undefined || text === undefined) return undefined;
   if (ts === textOf(event.ts)) return undefined;
@@ -123,7 +127,7 @@ function threadedReplyOf(event: JsonObject):
 /** Reads an Events API callback: only a person's threaded reply is acted on. */
 function replyOf(payload: JsonObject): SlackInbound {
   const event = asObject(payload.event);
-  const reply = event === undefined ? undefined : threadedReplyOf(event);
+  const reply = event === undefined ? undefined : threadedReplyOf(event, botIdsOf(payload));
   if (reply === undefined) return IGNORE;
   const person = personOf(reply.userId, reply.userTeam, textOf(payload.team_id));
   if (person === undefined) return IGNORE;

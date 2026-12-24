@@ -36,6 +36,7 @@ export const SHARDS = {
       CONTRACT,
       REPORT,
       "tests/slack-inbound.test.ts",
+      "tests/slack-typed-text.test.ts",
       "tests/slack-ledger-lookup.test.ts",
       "tests/slack-webhook-request.test.ts",
     ],

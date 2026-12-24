@@ -44,10 +44,10 @@ const TEXT: Readonly<Record<ChannelRefusalReason, string>> = {
     "Your answer was not recorded: this run has reached one of its limits.",
 };
 
-/** A repeat, the vendor's or a person's, of an answer that was recorded: it is done, it did not fail. */
+/** A repeat, the vendor's or a person's, of an answer that was recorded, or another person's answer that came later: neither is taken. */
 const ANSWERED: Verdict = {
   outcome: DispatchOutcome.Duplicate,
-  text: "This request is already answered.",
+  text: "This request was already answered. This click or reply changed nothing.",
 };
 
 function textOf({ reason, expected }: ChannelRefusal): string {

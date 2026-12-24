@@ -85,7 +85,7 @@ describe("a listener starts only on an application whose recorded answers somebo
   );
 });
 
-const ANSWERED = "This request is already answered.";
+const ANSWERED = "This request was already answered. This click or reply changed nothing.";
 const CLOSED = "This request is closed.";
 const GONE = "This button is not valid any more.";
 const UNFIT = "This request does not take that answer.";
